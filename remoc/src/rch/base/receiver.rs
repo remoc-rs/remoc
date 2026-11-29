@@ -188,6 +188,20 @@ impl PortDeserializer {
 /// The base receiver is not cloneable. To distribute values to several
 /// consumers, receive or create a suitable channel such as
 /// [`broadcast`](crate::rch::broadcast).
+///
+/// # Channels unknown to the receiving type
+///
+/// A received value may contain channel halves that the receiving type does
+/// not know about, for example because the remote endpoint uses a newer version
+/// of the type with an added field. These channel halves are rejected, so that
+/// their counterparts at the remote endpoint observe the disconnection.
+///
+/// If the receiving type contains no channel halves itself, they are only
+/// rejected when [`recv`](Self::recv) is called again or the receiver is
+/// dropped; until then their counterparts wait. Thus, when receiving a single
+/// value, drop the receiver afterwards instead of keeping it alive.
+/// [`ConnectExt::consume`](crate::ConnectExt::consume) and all channel types
+/// built on base channels already do so.
 pub struct Receiver<T, Codec = codec::Default> {
     erased: ErasedReceiver,
     _phantom: fn(T, Codec),

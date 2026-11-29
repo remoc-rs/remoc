@@ -998,3 +998,79 @@ async fn forwarding_ends_when_remote_receiver_is_dropped() {
     fwd.await.expect("forwarding to a dropped receiver reported an error");
     drop(local_tx);
 }
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_new_closed() {
+    crate::init();
+
+    let tx: mpsc::Sender<i32> = mpsc::Sender::new_closed();
+    assert!(tx.is_closed());
+    assert_eq!(tx.closed_reason(), Some(ClosedReason::Closed));
+    tx.closed().await;
+    assert_eq!(tx.capacity(), 0);
+    assert!(matches!(tx.send(1).await, Err(SendError::Closed(1))));
+    assert!(matches!(tx.try_send(2), Err(TrySendError::Closed(2))));
+    assert!(tx.reserve().await.is_err());
+
+    // Clones are closed as well.
+    let tx2 = tx.clone();
+    assert!(tx2.is_closed());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_new_closed_transported() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<mpsc::Sender<i32>>().await;
+
+    println!("Sending closed mpsc sender");
+    a_tx.send(mpsc::Sender::new_closed()).await.unwrap();
+    println!("Receiving closed mpsc sender");
+    let remote_tx = b_rx.recv().await.unwrap().unwrap();
+
+    assert!(remote_tx.is_closed());
+    assert_eq!(remote_tx.closed_reason(), Some(ClosedReason::Closed));
+    remote_tx.closed().await;
+    assert!(matches!(remote_tx.send(1).await, Err(SendError::Closed(1))));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_default() {
+    crate::init();
+
+    let tx: mpsc::Sender<i32> = Default::default();
+    assert!(tx.is_closed());
+    assert_eq!(tx.closed_reason(), Some(ClosedReason::Closed));
+    assert!(matches!(tx.try_send(1), Err(TrySendError::Closed(1))));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_new_closed() {
+    crate::init();
+
+    let mut rx: mpsc::Receiver<i32> = mpsc::Receiver::new_closed();
+    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Closed)));
+    assert_eq!(rx.recv().await.unwrap(), None);
+
+    let rx: mpsc::Receiver<i32> = Default::default();
+    let items: Vec<_> = rx.collect().await;
+    assert!(items.is_empty());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_new_closed_transported() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<mpsc::Receiver<i32>>().await;
+
+    println!("Sending closed mpsc receiver");
+    a_tx.send(mpsc::Receiver::new_closed()).await.unwrap();
+    println!("Receiving closed mpsc receiver");
+    let mut remote_rx = b_rx.recv().await.unwrap().unwrap();
+
+    println!("Waiting for end of remote receiver");
+    assert_eq!(remote_rx.recv().await.unwrap(), None);
+}

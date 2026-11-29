@@ -1,9 +1,12 @@
 mod bin;
 mod broadcast;
+mod compat;
 mod distributor;
 mod io;
 mod lr;
 mod mpsc;
+#[cfg(not(target_family = "wasm"))]
+mod no_runtime;
 mod oneshot;
 mod remote;
 mod storage_ref;

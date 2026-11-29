@@ -126,6 +126,38 @@ impl<T, Codec> fmt::Debug for Sender<T, Codec> {
 
 impl<T, Codec> Sender<T, Codec>
 where
+    T: Send + 'static,
+{
+    /// Creates a new sender that is closed and has no receiver.
+    ///
+    /// Use this to pass a sender to a function or remote method when you are not
+    /// interested in the value sent.
+    ///
+    /// [`send`](Self::send) fails with [`SendError::Closed`],
+    /// [`is_closed`](Self::is_closed) returns `true` and
+    /// [`closed_reason`](Self::closed_reason) returns `Some(ClosedReason::Closed)`.
+    ///
+    /// If this sender is sent to a remote endpoint, the remote sender is closed
+    /// as well.
+    pub fn new_closed() -> Self {
+        Self(mpsc::Sender::new_closed())
+    }
+}
+
+impl<T, Codec> Default for Sender<T, Codec>
+where
+    T: Send + 'static,
+{
+    /// Creates a new sender that is closed and has no receiver.
+    ///
+    /// See [`new_closed`](Self::new_closed) for details.
+    fn default() -> Self {
+        Self::new_closed()
+    }
+}
+
+impl<T, Codec> Sender<T, Codec>
+where
     T: RemoteSend,
     Codec: codec::Codec,
 {

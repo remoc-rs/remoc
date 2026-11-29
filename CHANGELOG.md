@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## 0.20.7 - 
 ### Added
 - rch: `watch::Sender::new` and `Default` for creating a watch sender without receivers
+- rch: `mpsc::Sender::new_closed` and `Default` for creating a closed mpsc sender without a receiver
+- rch: `watch::Receiver::constant` and `Default` for creating a watch receiver with a fixed value and no sender
+- rch: `oneshot::Sender::new_closed` and `Default` for creating a closed oneshot sender without a receiver
+- rch: `mpsc::Receiver::new_closed` and `Default` for creating an mpsc receiver without senders
+- rch: `oneshot::Receiver::new_closed` and `Default` for creating a oneshot receiver without a sender
 
 ## 0.20.6 - 2026-11-05
 ### Added

@@ -166,6 +166,30 @@
 //! Setting the buffer size too high must be avoided, since this can lead to
 //! the program running out of memory.
 //!
+//! # Adding channels to existing types
+//!
+//! The halves of [mpsc], [oneshot] and [watch] channels implement [`Default`].
+//! Thus a channel can be added as a field to an existing struct or as an
+//! argument to an existing remote trait method marked with
+//! `#[serde(default)]`, keeping compatibility with endpoints that use the
+//! previous version, as described in
+//! [Postbag compatibility](crate::codec#postbag-compatibility).
+//! This requires a codec that tolerates missing and unknown fields, such as
+//! the default [Postbag codec](crate::codec::Postbag).
+//!
+//! When a newer endpoint receives a value from an older one, the missing
+//! channel half takes its default value, which has no counterpart:
+//!
+//! * [`mpsc::Sender`] and [`oneshot::Sender`] are closed, so sending fails;
+//! * [`mpsc::Receiver`] and [`oneshot::Receiver`] have no senders, so
+//!   receiving ends immediately;
+//! * [`watch::Sender`] holds the default value and has no receivers;
+//! * [`watch::Receiver`] holds the default value, which never changes.
+//!
+//! When an older endpoint receives a value from a newer one, it rejects the
+//! channel halves it does not know, so their counterparts at the newer
+//! endpoint observe the disconnection.
+//!
 //! # Error handling
 //!
 //! During sending it is often useful to treat errors that occur due to the disconnection, either graceful

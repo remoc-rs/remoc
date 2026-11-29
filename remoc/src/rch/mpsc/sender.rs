@@ -295,7 +295,8 @@ impl<T> Error for TrySendError<T> where T: fmt::Debug {}
 ///
 /// Senders are created by [`channel`](super::channel) and may be cloned or
 /// transferred to other endpoints. The channel remains open until every sender
-/// has been dropped or the receiver closes it.
+/// has been dropped or the receiver closes it. A sender that is closed from the
+/// start can be created by [`Sender::new_closed`].
 ///
 /// Use [`send`](Self::send) to wait for buffer capacity or
 /// [`try_send`](Self::try_send) when waiting is not acceptable. Both methods
@@ -384,6 +385,18 @@ fn drop_when_closed(
     });
 }
 
+impl<T, Codec, const BUFFER: usize> Default for Sender<T, Codec, BUFFER>
+where
+    T: Send + 'static,
+{
+    /// Creates a new sender that is closed and has no receiver.
+    ///
+    /// See [`new_closed`](Self::new_closed) for details.
+    fn default() -> Self {
+        Self::new_closed()
+    }
+}
+
 impl<T, Codec, const BUFFER: usize> Sender<T, Codec, BUFFER>
 where
     T: Send + 'static,
@@ -412,8 +425,15 @@ where
         this
     }
 
-    /// Creates a new sender that is closed.
-    pub(crate) fn new_closed() -> Self {
+    /// Creates a new sender that is closed and has no receiver.
+    ///
+    /// Use this to pass a sender to a function or remote method, for example to
+    /// receive progress updates, when you are not interested in the values sent.
+    ///
+    /// [`send`](Self::send) and related methods fail with [`SendError::Closed`],
+    /// [`is_closed`](Self::is_closed) returns `true` and
+    /// [`closed_reason`](Self::closed_reason) returns `Some(ClosedReason::Closed)`.
+    pub fn new_closed() -> Self {
         Self {
             tx: Weak::new(),
             closed_rx: tokio::sync::watch::channel(Some(ClosedReason::Closed)).1,

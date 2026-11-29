@@ -198,6 +198,39 @@ where
     }
 }
 
+impl<T, Codec> Receiver<T, Codec>
+where
+    T: RemoteSend,
+{
+    /// Creates a receiver that holds the given value and has no sender.
+    ///
+    /// Use this to pass a value to a function or remote method that expects a
+    /// watch receiver when the value will never change.
+    ///
+    /// [`borrow`](Self::borrow) returns the value, which is already marked as seen.
+    /// Since there is no sender, the value never changes:
+    /// [`changed`](Self::changed) and [`has_changed`](Self::has_changed) fail with
+    /// [`ChangedError::Closed`].
+    ///
+    /// If this receiver is sent to a remote endpoint, the remote receiver holds
+    /// the same value and is closed as well.
+    pub fn constant(value: T) -> Self {
+        super::channel(value).1
+    }
+}
+
+impl<T, Codec> Default for Receiver<T, Codec>
+where
+    T: RemoteSend + Default,
+{
+    /// Creates a receiver that holds the default value and has no sender.
+    ///
+    /// See [`constant`](Self::constant) for details.
+    fn default() -> Self {
+        Self::constant(T::default())
+    }
+}
+
 impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE> {
     pub(crate) fn new(
         rx: tokio::sync::watch::Receiver<Result<T, RecvError>>,

@@ -191,3 +191,62 @@ async fn forwarding_ends_when_remote_receiver_is_dropped() {
     fwd.await.expect("forwarding to a dropped receiver reported an error");
     drop(local_tx);
 }
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_new_closed() {
+    crate::init();
+
+    let tx: oneshot::Sender<i32> = oneshot::Sender::new_closed();
+    assert!(tx.is_closed());
+    assert_eq!(tx.closed_reason(), Some(remoc::rch::ClosedReason::Closed));
+    tx.closed().await;
+    assert!(matches!(tx.send(1), Err(oneshot::SendError::Closed(1))));
+
+    let tx: oneshot::Sender<i32> = Default::default();
+    assert!(tx.is_closed());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_new_closed_transported() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<oneshot::Sender<i32>>().await;
+
+    println!("Sending closed oneshot sender");
+    a_tx.send(oneshot::Sender::new_closed()).await.unwrap();
+    println!("Receiving closed oneshot sender");
+    let remote_tx = b_rx.recv().await.unwrap().unwrap();
+
+    assert!(remote_tx.is_closed());
+    assert_eq!(remote_tx.closed_reason(), Some(remoc::rch::ClosedReason::Closed));
+    assert!(matches!(remote_tx.send(1), Err(oneshot::SendError::Closed(1))));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_new_closed() {
+    crate::init();
+
+    let mut rx: oneshot::Receiver<i32> = oneshot::Receiver::new_closed();
+    assert!(matches!(rx.try_recv(), Err(oneshot::TryRecvError::Closed)));
+    assert!(matches!(rx.await, Err(oneshot::RecvError::Closed)));
+
+    let rx: oneshot::Receiver<i32> = Default::default();
+    assert!(matches!(rx.await, Err(oneshot::RecvError::Closed)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_new_closed_transported() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<oneshot::Receiver<i32>>().await;
+
+    println!("Sending closed oneshot receiver");
+    a_tx.send(oneshot::Receiver::new_closed()).await.unwrap();
+    println!("Receiving closed oneshot receiver");
+    let remote_rx = b_rx.recv().await.unwrap().unwrap();
+
+    println!("Waiting for remote receiver to fail");
+    assert!(matches!(remote_rx.await, Err(oneshot::RecvError::Closed)));
+}

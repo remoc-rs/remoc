@@ -255,6 +255,17 @@ where
     }
 }
 
+impl<T, Codec, const BUFFER: usize, const MAX_ITEM_SIZE: usize> Default
+    for Receiver<T, Codec, BUFFER, MAX_ITEM_SIZE>
+{
+    /// Creates a new receiver that has no senders.
+    ///
+    /// See [`new_closed`](Self::new_closed) for details.
+    fn default() -> Self {
+        Self::new_closed()
+    }
+}
+
 impl<T, Codec, const BUFFER: usize, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, BUFFER, MAX_ITEM_SIZE> {
     pub(crate) fn new(
         rx: tokio::sync::mpsc::Receiver<SendReq<T>>, closed_tx: tokio::sync::watch::Sender<Option<ClosedReason>>,
@@ -269,6 +280,25 @@ impl<T, Codec, const BUFFER: usize, const MAX_ITEM_SIZE: usize> Receiver<T, Code
             parallel,
             _codec: PhantomData,
         }
+    }
+
+    /// Creates a new receiver that has no senders.
+    ///
+    /// Use this to pass a receiver to a function or remote method when you have
+    /// no values to send.
+    ///
+    /// [`recv`](Self::recv) returns `Ok(None)`, [`try_recv`](Self::try_recv)
+    /// fails with [`TryRecvError::Closed`] and the receiver ends immediately when
+    /// used as a [`Stream`].
+    ///
+    /// If this receiver is sent to a remote endpoint, the remote receiver has no
+    /// senders either.
+    pub fn new_closed() -> Self {
+        // Dropping the sender immediately leaves the receiver without senders.
+        let (_, rx) = tokio::sync::mpsc::channel(1);
+        let (closed_tx, _) = tokio::sync::watch::channel(None);
+        let (remote_send_err_tx, _) = tokio::sync::watch::channel(None);
+        Self::new(rx, closed_tx, false, remote_send_err_tx, None, None)
     }
 
     /// Receives the next value for this receiver.

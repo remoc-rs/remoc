@@ -1287,3 +1287,47 @@ async fn sender_new_transported_is_closed() {
     assert!(remote_tx.is_closed());
     assert!(remote_tx.send(2).is_err());
 }
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_constant() {
+    crate::init();
+
+    let mut rx: watch::Receiver<i32> = watch::Receiver::constant(1);
+    assert_eq!(*rx.borrow().unwrap(), 1);
+    assert!(matches!(rx.has_changed(), Err(ChangedError::Closed)));
+    assert!(matches!(rx.changed().await, Err(ChangedError::Closed)));
+    assert_eq!(*rx.borrow_and_update().unwrap(), 1);
+
+    // Clones hold the same value.
+    let rx2 = rx.clone();
+    assert_eq!(*rx2.borrow().unwrap(), 1);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_constant_transported() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<watch::Receiver<i32>>().await;
+
+    println!("Sending constant watch receiver");
+    a_tx.send(watch::Receiver::constant(5)).await.unwrap();
+    println!("Receiving constant watch receiver");
+    let mut remote_rx = b_rx.recv().await.unwrap().unwrap();
+    assert_eq!(*remote_rx.borrow().unwrap(), 5);
+
+    // The remote receiver is closed, since there is no sender.
+    println!("Waiting for remote receiver to be closed");
+    assert!(matches!(remote_rx.changed().await, Err(ChangedError::Closed)));
+    assert_eq!(*remote_rx.borrow().unwrap(), 5);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_default() {
+    crate::init();
+
+    let mut rx: watch::Receiver<String> = Default::default();
+    assert_eq!(*rx.borrow().unwrap(), "");
+    assert!(matches!(rx.changed().await, Err(ChangedError::Closed)));
+}

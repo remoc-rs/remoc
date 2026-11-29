@@ -202,6 +202,31 @@ where
     }
 }
 
+impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE> {
+    /// Creates a new receiver that has no sender.
+    ///
+    /// Use this to pass a receiver to a function or remote method when you have
+    /// no value to send.
+    ///
+    /// Awaiting the receiver fails with [`RecvError::Closed`] and
+    /// [`try_recv`](Self::try_recv) fails with [`TryRecvError::Closed`].
+    ///
+    /// If this receiver is sent to a remote endpoint, the remote receiver has no
+    /// sender either.
+    pub fn new_closed() -> Self {
+        Self(mpsc::Receiver::new_closed())
+    }
+}
+
+impl<T, Codec, const MAX_ITEM_SIZE: usize> Default for Receiver<T, Codec, MAX_ITEM_SIZE> {
+    /// Creates a new receiver that has no sender.
+    ///
+    /// See [`new_closed`](Self::new_closed) for details.
+    fn default() -> Self {
+        Self::new_closed()
+    }
+}
+
 impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE>
 where
     T: DeserializeOwned + Send + 'static,

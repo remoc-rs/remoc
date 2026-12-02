@@ -76,7 +76,7 @@ mod sender;
 
 pub use distributor::{DistributedReceiverHandle, Distributor};
 pub use receiver::{Receiver, RecvError, TryRecvError};
-pub use sender::{Permit, SendError, Sender, SenderSink, TrySendError};
+pub use sender::{Permit, SendError, SendTimeoutError, Sender, SenderSink, TrySendError};
 
 /// Creates a bounded channel for communicating between asynchronous tasks with back pressure.
 ///

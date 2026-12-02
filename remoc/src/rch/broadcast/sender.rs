@@ -1,4 +1,4 @@
-use futures::FutureExt;
+use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use std::{
     convert::{TryFrom, TryInto},
     error::Error,
@@ -131,6 +131,18 @@ struct SenderInner<T, Codec> {
     ready_tx: tokio::sync::mpsc::UnboundedSender<mpsc::Sender<BroadcastMsg<T>, Codec, 1>>,
     ready_rx: tokio::sync::mpsc::UnboundedReceiver<mpsc::Sender<BroadcastMsg<T>, Codec, 1>>,
     not_ready: usize,
+    /// Notified when a subscriber has become ready again.
+    ready_notify: Arc<tokio::sync::Notify>,
+}
+
+impl<T, Codec> SenderInner<T, Codec> {
+    /// Moves subscribers that have become ready again into the subscriber list.
+    fn fetch_ready(&mut self) {
+        while let Ok(sub) = self.ready_rx.try_recv() {
+            self.subs.push(sub);
+            self.not_ready -= 1;
+        }
+    }
 }
 
 impl<T, Codec> fmt::Debug for Sender<T, Codec> {
@@ -157,7 +169,13 @@ where
     /// Creates the sending-half of the broadcast channel.
     pub fn new() -> Self {
         let (ready_tx, ready_rx) = tokio::sync::mpsc::unbounded_channel();
-        let inner = SenderInner { subs: Vec::new(), ready_tx, ready_rx, not_ready: 0 };
+        let inner = SenderInner {
+            subs: Vec::new(),
+            ready_tx,
+            ready_rx,
+            not_ready: 0,
+            ready_notify: Arc::new(tokio::sync::Notify::new()),
+        };
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
@@ -172,10 +190,7 @@ where
         let mut inner = self.inner.lock().unwrap();
 
         // Fetch subscribers that have become ready again.
-        while let Ok(sub) = inner.ready_rx.try_recv() {
-            inner.subs.push(sub);
-            inner.not_ready -= 1;
-        }
+        inner.fetch_ready();
 
         let mut keep = Vec::new();
         let mut last_err = None;
@@ -193,11 +208,13 @@ where
                     // Spawn task that waits for subscriber to become ready again,
                     // then add it back to subscriber list.
                     let ready_tx = inner.ready_tx.clone();
+                    let ready_notify = inner.ready_notify.clone();
                     wokio::spawn(async move {
                         let _ = sub.send(BroadcastMsg::Lagged).await;
                         // Make sure subscriber has space for next message.
                         let _permit = sub.reserve().await;
                         let _ = ready_tx.send(sub);
+                        ready_notify.notify_waiters();
                     });
                     inner.not_ready += 1;
                 }
@@ -282,6 +299,42 @@ where
         let inner = self.inner.lock().unwrap();
 
         inner.subs.len() + inner.not_ready
+    }
+
+    /// Completes when all receivers have been dropped or closed.
+    ///
+    /// Use this to stop producing values once nobody is listening.
+    /// Receivers subscribed while waiting are taken into account.
+    ///
+    /// # Cancel safety
+    ///
+    /// This method is cancel safe.
+    pub async fn closed(&self) {
+        loop {
+            let (subs, ready) = {
+                let mut inner = self.inner.lock().unwrap();
+
+                // Register for notification before fetching ready subscribers,
+                // so that a subscriber becoming ready afterwards is not missed.
+                let ready = inner.ready_notify.clone().notified_owned();
+                inner.fetch_ready();
+                inner.subs.retain(|sub| !sub.is_closed());
+
+                if inner.subs.is_empty() && inner.not_ready == 0 {
+                    return;
+                }
+
+                (inner.subs.clone(), ready)
+            };
+
+            // Wait until a subscriber closes or a lagging subscriber becomes ready,
+            // then check again.
+            let mut closed: FuturesUnordered<_> = subs.iter().map(|sub| sub.closed()).collect();
+            tokio::select! {
+                Some(()) = closed.next() => (),
+                () = ready => (),
+            }
+        }
     }
 
     /// Converts the Sender to a [WeakSender].

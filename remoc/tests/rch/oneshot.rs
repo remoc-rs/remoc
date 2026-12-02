@@ -250,3 +250,108 @@ async fn receiver_new_closed_transported() {
     println!("Waiting for remote receiver to fail");
     assert!(matches!(remote_rx.await, Err(oneshot::RecvError::Closed)));
 }
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_is_terminated() {
+    use futures::future::FusedFuture;
+
+    crate::init();
+
+    let (tx, mut rx) = oneshot::channel::<i32, remoc::codec::Default>();
+    assert!(!rx.is_terminated());
+    assert!(rx.is_empty());
+
+    assert!(futures::FutureExt::now_or_never(&mut rx).is_none());
+    assert!(!rx.is_terminated());
+
+    tx.send(1).unwrap();
+    assert!(!rx.is_terminated());
+    assert!(!rx.is_empty());
+
+    assert_eq!((&mut rx).await.unwrap(), 1);
+    assert!(rx.is_terminated());
+    assert!(FusedFuture::is_terminated(&rx));
+    assert!(rx.is_empty());
+
+    // Polling a terminated receiver yields an error instead of panicking.
+    assert!(matches!((&mut rx).await, Err(oneshot::RecvError::Closed)));
+    assert!(matches!(rx.try_recv(), Err(oneshot::TryRecvError::Closed)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_is_terminated_after_error() {
+    crate::init();
+
+    let (tx, mut rx) = oneshot::channel::<i32, remoc::codec::Default>();
+    drop(tx);
+    assert!(matches!((&mut rx).await, Err(oneshot::RecvError::Closed)));
+    assert!(rx.is_terminated());
+
+    let mut rx: oneshot::Receiver<i32> = oneshot::Receiver::new_closed();
+    assert!(!rx.is_terminated());
+    assert!(matches!(rx.try_recv(), Err(oneshot::TryRecvError::Closed)));
+    assert!(rx.is_terminated());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn try_recv_terminates() {
+    crate::init();
+
+    let (tx, mut rx) = oneshot::channel::<i32, remoc::codec::Default>();
+    assert!(matches!(rx.try_recv(), Err(oneshot::TryRecvError::Empty)));
+    assert!(!rx.is_terminated());
+
+    tx.send(1).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), 1);
+    assert!(rx.is_terminated());
+    assert!(matches!(rx.try_recv(), Err(oneshot::TryRecvError::Closed)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_in_select_loop() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<oneshot::Receiver<i32>>().await;
+
+    let (tx, rx) = oneshot::channel();
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+    tx.send(1).unwrap();
+
+    // A terminated receiver is skipped by the select loop.
+    let mut values = Vec::new();
+    let mut ticks_after_value = 0;
+    for _ in 0..1000 {
+        tokio::select! {
+            res = &mut rx, if !rx.is_terminated() => values.push(res.unwrap()),
+            () = wokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                if rx.is_terminated() {
+                    ticks_after_value += 1;
+                    if ticks_after_value == 3 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(ticks_after_value, 3);
+    assert_eq!(values, [1]);
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn blocking_recv() {
+    crate::init();
+
+    let (tx, rx) = oneshot::channel::<i32, remoc::codec::Default>();
+    let recv = tokio::task::spawn_blocking(move || rx.blocking_recv());
+    tx.send(1).unwrap();
+    assert_eq!(recv.await.unwrap().unwrap(), 1);
+
+    let rx: oneshot::Receiver<i32> = oneshot::Receiver::new_closed();
+    let recv = tokio::task::spawn_blocking(move || rx.blocking_recv());
+    assert!(matches!(recv.await.unwrap(), Err(oneshot::RecvError::Closed)));
+}

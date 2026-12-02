@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - rch: `oneshot::Sender::new_closed` and `Default` for creating a closed oneshot sender without a receiver
 - rch: `mpsc::Receiver::new_closed` and `Default` for creating an mpsc receiver without senders
 - rch: `oneshot::Receiver::new_closed` and `Default` for creating a oneshot receiver without a sender
+- rch: `mpsc::Sender::send_timeout` and `mpsc::SendTimeoutError`
+- rch: `mpsc::Receiver::is_closed` and `mpsc::Receiver::poll_recv_many`
+- rch: `oneshot::Receiver::blocking_recv`, `is_terminated`, `is_empty` and `FusedFuture` implementation
+- rch: `broadcast::Sender::closed` for waiting until all receivers are gone
+- rch: `broadcast::Receiver::blocking_recv`
+
+### Fixed
+- rch: `mpsc::Receiver::recv_many` no longer returns `Ok(0)`, which signals closure,
+  when all received items were connection errors held back while other senders remain
+- rch: converting `mpsc::TrySendError::Listen` into `mpsc::SendError` no longer fails
 
 ## 0.20.6 - 2026-11-05
 ### Added

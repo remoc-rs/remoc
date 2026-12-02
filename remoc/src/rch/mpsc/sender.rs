@@ -9,6 +9,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Weak},
     task::{Context, Poll, ready},
+    time::Duration,
 };
 use tokio_util::sync::ReusableBoxFuture;
 
@@ -283,6 +284,7 @@ impl<T> TryFrom<TrySendError<T>> for SendError<T> {
             TrySendError::Closed(v) => Ok(Self::Closed(v)),
             TrySendError::Send(err) => Ok(Self::Send(err)),
             TrySendError::Connect(err) => Ok(Self::Connect(err)),
+            TrySendError::Listen(err) => Ok(Self::Listen(err)),
             TrySendError::Forward => Ok(Self::Forward),
             other => Err(other),
         }
@@ -290,6 +292,164 @@ impl<T> TryFrom<TrySendError<T>> for SendError<T> {
 }
 
 impl<T> Error for TrySendError<T> where T: fmt::Debug {}
+
+/// An error returned by [`Sender::send_timeout`].
+///
+/// [`Timeout`](Self::Timeout) indicates that the channel had no capacity within
+/// the specified time. The value is returned in both [`Timeout`](Self::Timeout)
+/// and [`Closed`](Self::Closed), allowing the caller to retry or recover it.
+#[derive(Clone, custom_debug::Debug)]
+pub enum SendTimeoutError<T> {
+    /// The receiver closed the channel before this value could be queued.
+    Closed(#[debug(skip)] T),
+    /// The channel had no capacity within the specified time.
+    Timeout(#[debug(skip)] T),
+    /// Encoding or transferring a value failed; see [`base::SendErrorKind`].
+    Send(base::SendErrorKind),
+    /// Opening a channel carried by a value failed; see [`chmux::ConnectError`].
+    Connect(chmux::ConnectError),
+    /// Preparing to receive a channel carried by a value failed; see [`chmux::ListenerError`].
+    Listen(chmux::ListenerError),
+    /// An endpoint forwarding this channel could not complete the transfer.
+    Forward,
+}
+
+crate::versioned::compact::impl_enum! {
+    SendTimeoutError<T>,
+    variants {
+        Closed(item: T) => "_0",
+        Timeout(item: T) => "_1",
+        Send(err: base::SendErrorKind) => "_2",
+        Connect(err: chmux::ConnectError) => "_3",
+        Listen(err: chmux::ListenerError) => "_4",
+        Forward => "_5",
+    }
+    where T: RemoteSend
+}
+
+impl<T> SendTimeoutError<T> {
+    /// Returns `true` if the receiving endpoint went away.
+    ///
+    /// This is the case when the receiver was closed or dropped, but not when the
+    /// connection to it failed; see [`closed_reason`](Self::closed_reason).
+    pub fn is_closed(&self) -> bool {
+        matches!(self.closed_reason(), Some(ClosedReason::Closed | ClosedReason::Dropped))
+    }
+
+    /// Returns `true` if the channel had no capacity within the specified time.
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, Self::Timeout(_))
+    }
+
+    /// Returns the reason the channel was disconnected.
+    ///
+    /// Returns [None] if the error is not due to the channel being disconnected,
+    /// i.e. if the send timed out or the error is specific to the item that was sent.
+    pub fn closed_reason(&self) -> Option<ClosedReason> {
+        match self {
+            Self::Timeout(_) => None,
+            Self::Closed(_) => Some(ClosedReason::Closed),
+            Self::Send(err) => ClosedReason::from_send_error_kind(err),
+            Self::Connect(err) => Some(ClosedReason::from_connect_error(err)),
+            Self::Listen(_) | Self::Forward => Some(ClosedReason::Failed),
+        }
+    }
+
+    /// Returns `true` if the channel can no longer transfer values.
+    ///
+    /// This returns `false` for [`Timeout`](Self::Timeout).
+    pub fn is_disconnected(&self) -> bool {
+        match self {
+            Self::Send(err) => err.is_disconnected(),
+            Self::Closed(_) | Self::Connect(_) | Self::Listen(_) | Self::Forward => true,
+            Self::Timeout(_) => false,
+        }
+    }
+
+    /// Returns whether the error was caused by the value being sent.
+    pub fn is_item_specific(&self) -> bool {
+        matches!(self, Self::Send(err) if err.is_item_specific())
+    }
+
+    /// Discards the unsent value and returns the same error with `()` in its place.
+    pub fn without_item(self) -> SendTimeoutError<()> {
+        match self {
+            Self::Closed(_) => SendTimeoutError::Closed(()),
+            Self::Timeout(_) => SendTimeoutError::Timeout(()),
+            Self::Send(err) => SendTimeoutError::Send(err),
+            Self::Connect(err) => SendTimeoutError::Connect(err),
+            Self::Listen(err) => SendTimeoutError::Listen(err),
+            Self::Forward => SendTimeoutError::Forward,
+        }
+    }
+
+    /// Attaches the unsent value to a send error without a value.
+    fn from_send_error(err: SendError<()>, value: T) -> Self {
+        match err {
+            SendError::Closed(()) => Self::Closed(value),
+            SendError::Send(err) => Self::Send(err),
+            SendError::Connect(err) => Self::Connect(err),
+            SendError::Listen(err) => Self::Listen(err),
+            SendError::Forward => Self::Forward,
+        }
+    }
+}
+
+impl<T> SendErrorExt for SendTimeoutError<T> {
+    fn is_closed(&self) -> bool {
+        self.is_closed()
+    }
+
+    fn is_disconnected(&self) -> bool {
+        self.is_disconnected()
+    }
+
+    fn is_item_specific(&self) -> bool {
+        self.is_item_specific()
+    }
+}
+
+impl<T> fmt::Display for SendTimeoutError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Closed(_) => write!(f, "channel is closed"),
+            Self::Timeout(_) => write!(f, "timed out waiting on send operation"),
+            Self::Send(err) => write!(f, "send error: {err}"),
+            Self::Connect(err) => write!(f, "connect error: {err}"),
+            Self::Listen(err) => write!(f, "listen error: {err}"),
+            Self::Forward => write!(f, "forwarding error"),
+        }
+    }
+}
+
+impl<T> From<SendError<T>> for SendTimeoutError<T> {
+    fn from(err: SendError<T>) -> Self {
+        match err {
+            SendError::Closed(v) => Self::Closed(v),
+            SendError::Send(err) => Self::Send(err),
+            SendError::Connect(err) => Self::Connect(err),
+            SendError::Listen(err) => Self::Listen(err),
+            SendError::Forward => Self::Forward,
+        }
+    }
+}
+
+impl<T> TryFrom<SendTimeoutError<T>> for SendError<T> {
+    type Error = SendTimeoutError<T>;
+
+    fn try_from(err: SendTimeoutError<T>) -> Result<Self, Self::Error> {
+        match err {
+            SendTimeoutError::Closed(v) => Ok(Self::Closed(v)),
+            SendTimeoutError::Send(err) => Ok(Self::Send(err)),
+            SendTimeoutError::Connect(err) => Ok(Self::Connect(err)),
+            SendTimeoutError::Listen(err) => Ok(Self::Listen(err)),
+            SendTimeoutError::Forward => Ok(Self::Forward),
+            other => Err(other),
+        }
+    }
+}
+
+impl<T> Error for SendTimeoutError<T> where T: fmt::Debug {}
 
 /// The sending half of a bounded MPSC channel.
 ///
@@ -509,6 +669,33 @@ where
                 }
             }
             None => Err(TrySendError::Closed(value)),
+        }
+    }
+
+    /// Sends a value, waiting at most `timeout` for the channel to have capacity.
+    ///
+    /// If the channel has no capacity within `timeout`, this fails with
+    /// [`SendTimeoutError::Timeout`] containing the value.
+    /// The timeout applies only to queueing the value, not to its transfer.
+    ///
+    /// `Ok` means that the value was queued for transfer; await the returned
+    /// [`Sending`] handle to learn whether the transfer completed.
+    ///
+    /// # Error reporting
+    ///
+    /// Because transfer happens asynchronously, this method can report an error
+    /// caused by an earlier value. Use [`SendTimeoutError::is_item_specific`] when
+    /// the distinction matters.
+    ///
+    /// # Cancel safety
+    ///
+    /// If this method is used in [`tokio::select!`] and another branch completes
+    /// first, the value is not queued and is dropped.
+    pub async fn send_timeout(&self, value: T, timeout: Duration) -> Result<Sending<T>, SendTimeoutError<T>> {
+        match wokio::time::timeout(timeout, self.reserve()).await {
+            Ok(Ok(permit)) => Ok(permit.send(value)),
+            Ok(Err(err)) => Err(SendTimeoutError::from_send_error(err, value)),
+            Err(_) => Err(SendTimeoutError::Timeout(value)),
         }
     }
 

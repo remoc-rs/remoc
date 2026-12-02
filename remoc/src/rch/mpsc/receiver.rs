@@ -437,40 +437,73 @@ impl<T, Codec, const BUFFER: usize, const MAX_ITEM_SIZE: usize> Receiver<T, Code
     /// This method is cancel safe.
     /// If it is cancelled, it is guaranteed that no messages were received on this channel.
     pub async fn recv_many(&mut self, buffer: &mut Vec<T>, limit: usize) -> Result<usize, RecvError> {
+        future::poll_fn(|cx| self.poll_recv_many(cx, buffer, limit)).await
+    }
+
+    /// Polls to receive multiple values on this channel, extending `buffer`.
+    ///
+    /// This method extends `buffer` by no more than `limit` values and returns
+    /// `Poll::Ready(Ok(n))` with the number of values added.
+    /// If `limit` is zero, it immediately returns `Poll::Ready(Ok(0))`.
+    /// Otherwise `Poll::Ready(Ok(0))` means that the channel has been closed.
+    ///
+    /// The number of values added to the buffer can never exceed the generic parameter `BUFFER`
+    /// of this receiver.
+    ///
+    /// If no values are queued and the channel is still open, this returns
+    /// `Poll::Pending` and wakes the current task when a value is sent or the
+    /// channel is closed.
+    ///
+    /// If a non-final receive error occurs (for example due to a message being not
+    /// deserializable), the error is reported but already buffered messages from the
+    /// same batch are lost.
+    ///
+    /// When a receive error occurs due to a connection failure and other senders are still
+    /// present, it is held back and returned after all other senders have been dropped or failed.
+    /// Use [error](Self::error) to check if such an error is present.
+    pub fn poll_recv_many(
+        &mut self, cx: &mut Context, buffer: &mut Vec<T>, limit: usize,
+    ) -> Poll<Result<usize, RecvError>> {
         if limit == 0 {
-            return Ok(0);
+            return Poll::Ready(Ok(0));
         }
 
-        let mut send_req_buf = Vec::with_capacity(limit);
-        let n = self.inner.as_mut().unwrap().rx.recv_many(&mut send_req_buf, limit).await;
+        loop {
+            let mut send_req_buf = Vec::new();
+            let n = ready!(self.inner.as_mut().unwrap().rx.poll_recv_many(cx, &mut send_req_buf, limit));
 
-        if n == 0 {
-            match self.take_error() {
-                Some(err) => return Err(err),
-                None => return Ok(0),
-            }
-        }
-
-        let mut p = 0;
-        for send_req in send_req_buf {
-            match send_req.ack() {
-                Ok(value_opt) => {
-                    buffer.push(value_opt);
-                    p += 1;
+            if n == 0 {
+                match self.take_error() {
+                    Some(err) => return Poll::Ready(Err(err)),
+                    None => return Poll::Ready(Ok(0)),
                 }
-                Err(err) => {
-                    if err.is_disconnected() {
-                        if self.final_err.is_none() {
-                            self.final_err = Some(err);
+            }
+
+            let mut p = 0;
+            for send_req in send_req_buf {
+                match send_req.ack() {
+                    Ok(value_opt) => {
+                        buffer.push(value_opt);
+                        p += 1;
+                    }
+                    Err(err) => {
+                        if err.is_disconnected() {
+                            if self.final_err.is_none() {
+                                self.final_err = Some(err);
+                            }
+                        } else {
+                            return Poll::Ready(Err(err));
                         }
-                    } else {
-                        return Err(err);
                     }
                 }
             }
-        }
 
-        Ok(p)
+            // A batch consisting only of held back errors must not be
+            // reported as closure of the channel.
+            if p > 0 {
+                return Poll::Ready(Ok(p));
+            }
+        }
     }
 
     /// Returns the number of values available for receiving.
@@ -484,6 +517,19 @@ impl<T, Codec, const BUFFER: usize, const MAX_ITEM_SIZE: usize> Receiver<T, Code
     /// Returns whether no values are available for receiving.
     pub fn is_empty(&self) -> bool {
         self.inner.as_ref().unwrap().rx.is_empty()
+    }
+
+    /// Returns whether the channel is closed.
+    ///
+    /// The channel is closed when all senders have been dropped or when
+    /// [`close`](Self::close) has been called.
+    /// Queued values can still be received from a closed channel.
+    ///
+    /// Since dropped senders are detected asynchronously, this may return
+    /// `false` for a short time after the last sender has been dropped.
+    pub fn is_closed(&self) -> bool {
+        let inner = self.inner.as_ref().unwrap();
+        inner.closed || inner.rx.is_closed()
     }
 
     /// Closes the receiving half of a channel without dropping it.

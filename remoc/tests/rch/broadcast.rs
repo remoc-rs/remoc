@@ -281,3 +281,96 @@ async fn weak_sender_default() {
     assert_eq!(weak.strong_count(), 0);
     assert!(weak.upgrade().is_none());
 }
+
+/// Asserts that the broadcast sender reports closure in time.
+async fn assert_closed(tx: &broadcast::Sender<i32>) {
+    wokio::time::timeout(std::time::Duration::from_secs(10), tx.closed())
+        .await
+        .expect("broadcast sender did not observe closure");
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_closed() {
+    use futures::FutureExt;
+
+    crate::init();
+
+    // Without receivers the sender is closed immediately.
+    let tx = broadcast::Sender::<i32>::new();
+    assert!(tx.closed().now_or_never().is_some());
+
+    let (tx, rx1) = broadcast::channel::<i32, codec::Default, 16>(16);
+    let rx2 = tx.subscribe::<16>(16);
+    assert!(tx.closed().now_or_never().is_none());
+
+    println!("Dropping first receiver");
+    drop(rx1);
+    assert!(tx.closed().now_or_never().is_none());
+
+    println!("Waiting for closure while subscribing another receiver");
+    let closed = tx.closed();
+    let rx3 = tx.subscribe::<16>(16);
+    drop(rx2);
+    futures::pin_mut!(closed);
+    assert!(wokio::time::timeout(std::time::Duration::from_millis(100), &mut closed).await.is_err());
+
+    println!("Dropping last receiver");
+    drop(rx3);
+    wokio::time::timeout(std::time::Duration::from_secs(10), closed).await.unwrap();
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_closed_remote_receiver() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) =
+        loop_channel_with_cfg::<broadcast::Receiver<i32>>(Default::default()).await;
+
+    let (tx, rx) = broadcast::channel::<i32, codec::Default, { remoc::rch::DEFAULT_BUFFER }>(16);
+    println!("Sending broadcast receiver");
+    a_tx.send(rx).await.unwrap();
+    let mut remote_rx = b_rx.recv().await.unwrap().unwrap();
+
+    tx.send(1).unwrap();
+    assert_eq!(remote_rx.recv().await.unwrap(), 1);
+
+    println!("Dropping remote broadcast receiver");
+    drop(remote_rx);
+    assert_closed(&tx).await;
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sender_closed_lagging_receiver() {
+    crate::init();
+
+    let (tx, rx) = broadcast::channel::<i32, codec::Default, 1>(1);
+
+    // Fill the receiver so that it lags behind.
+    for i in 0..4 {
+        tx.send(i).unwrap();
+    }
+
+    println!("Dropping lagging receiver");
+    drop(rx);
+    assert_closed(&tx).await;
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn blocking_recv() {
+    crate::init();
+
+    let (tx, mut rx) = broadcast::channel::<i32, codec::Default, 16>(16);
+    tx.send(1).unwrap();
+    let recv = tokio::task::spawn_blocking(move || {
+        let value = rx.blocking_recv();
+        (rx, value)
+    });
+    let (mut rx, value) = recv.await.unwrap();
+    assert_eq!(value.unwrap(), 1);
+
+    drop(tx);
+    assert!(matches!(rx.recv().await, Err(broadcast::RecvError::Closed)));
+}

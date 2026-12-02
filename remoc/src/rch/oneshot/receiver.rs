@@ -1,5 +1,5 @@
-use futures::{Future, ready};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use futures::{Future, future::FusedFuture, ready};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use std::{
     convert::TryFrom,
     error::Error,
@@ -172,12 +172,48 @@ impl Error for TryRecvError {}
 ///
 /// Await this future to receive the value. Dropping it prevents the sender from
 /// successfully transferring a value.
+///
+/// Once the receiver has yielded a result, [`is_terminated`](Self::is_terminated)
+/// returns `true` and polling it again yields [`RecvError::Closed`].
+pub struct Receiver<T, Codec = codec::Default, const MAX_ITEM_SIZE: usize = DEFAULT_MAX_ITEM_SIZE> {
+    inner: mpsc::Receiver<T, Codec, 1, MAX_ITEM_SIZE>,
+    terminated: bool,
+}
+
+/// Oneshot receiver in transport.
+///
+/// This is a newtype around the mpsc receiver, which is serialized by reference
+/// and deserialized by value.
 #[derive(Serialize, Deserialize)]
-#[serde(bound(serialize = "T: RemoteSend, Codec: codec::Codec"))]
-#[serde(bound(deserialize = "T: RemoteSend, Codec: codec::Codec"))]
-pub struct Receiver<T, Codec = codec::Default, const MAX_ITEM_SIZE: usize = DEFAULT_MAX_ITEM_SIZE>(
-    pub(crate) mpsc::Receiver<T, Codec, 1, MAX_ITEM_SIZE>,
-);
+#[serde(rename = "Receiver")]
+struct TransportedReceiver<R>(R);
+
+impl<T, Codec, const MAX_ITEM_SIZE: usize> Serialize for Receiver<T, Codec, MAX_ITEM_SIZE>
+where
+    T: RemoteSend,
+    Codec: codec::Codec,
+{
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        TransportedReceiver(&self.inner).serialize(serializer)
+    }
+}
+
+impl<'de, T, Codec, const MAX_ITEM_SIZE: usize> Deserialize<'de> for Receiver<T, Codec, MAX_ITEM_SIZE>
+where
+    T: RemoteSend,
+    Codec: codec::Codec,
+{
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let TransportedReceiver(inner) = TransportedReceiver::deserialize(deserializer)?;
+        Ok(Self::new(inner))
+    }
+}
 
 impl<T, Codec, const MAX_ITEM_SIZE: usize> fmt::Debug for Receiver<T, Codec, MAX_ITEM_SIZE> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -203,6 +239,10 @@ where
 }
 
 impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE> {
+    pub(crate) fn new(inner: mpsc::Receiver<T, Codec, 1, MAX_ITEM_SIZE>) -> Self {
+        Self { inner, terminated: false }
+    }
+
     /// Creates a new receiver that has no sender.
     ///
     /// Use this to pass a receiver to a function or remote method when you have
@@ -214,7 +254,24 @@ impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE> {
     /// If this receiver is sent to a remote endpoint, the remote receiver has no
     /// sender either.
     pub fn new_closed() -> Self {
-        Self(mpsc::Receiver::new_closed())
+        Self::new(mpsc::Receiver::new_closed())
+    }
+
+    /// Returns whether this receiver has already yielded a result.
+    ///
+    /// This is the case after awaiting it completed or [`try_recv`](Self::try_recv)
+    /// returned anything other than [`TryRecvError::Empty`].
+    /// A terminated receiver yields [`RecvError::Closed`] when polled again.
+    pub fn is_terminated(&self) -> bool {
+        self.terminated
+    }
+
+    /// Returns whether no value is available for receiving.
+    ///
+    /// This is also `true` when the sender was dropped without sending a value
+    /// and after the receiver has [terminated](Self::is_terminated).
+    pub fn is_empty(&self) -> bool {
+        self.terminated || self.inner.is_empty()
     }
 }
 
@@ -237,7 +294,7 @@ where
     /// Any subsequent send fails. A value that has already been received can still
     /// be obtained with [`try_recv`](Self::try_recv) or by awaiting this receiver.
     pub fn close(&mut self) {
-        self.0.close()
+        self.inner.close()
     }
 
     /// Attempts to receive the value without waiting.
@@ -246,17 +303,34 @@ where
     /// Once this returns `Ok(_)`, the channel is consumed; if the sender closed or
     /// transfer failed before a value arrived, an error is returned instead.
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
-        Ok(self.0.try_recv()?)
+        if self.terminated {
+            return Err(TryRecvError::Closed);
+        }
+
+        let res = self.inner.try_recv();
+        if !matches!(res, Err(mpsc::TryRecvError::Empty)) {
+            self.terminated = true;
+        }
+        Ok(res?)
+    }
+
+    /// Receives the value while blocking the current thread.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from an asynchronous execution context.
+    pub fn blocking_recv(self) -> Result<T, RecvError> {
+        wokio::task::block_on(self)
     }
 
     /// The maximum item size in bytes.
     pub fn max_item_size(&self) -> usize {
-        self.0.max_item_size()
+        self.inner.max_item_size()
     }
 
     /// Sets the maximum item size in bytes.
     pub fn set_max_item_size<const NEW_MAX_ITEM_SIZE: usize>(self) -> Receiver<T, Codec, NEW_MAX_ITEM_SIZE> {
-        Receiver(self.0.set_max_item_size())
+        Receiver::new(self.inner.set_max_item_size())
     }
 
     /// The maximum item size of the remote sender.
@@ -265,7 +339,7 @@ where
     /// items will succeed but receiving will fail with a
     /// [MaxItemSizeExceeded error](base::RecvError::MaxItemSizeExceeded).
     pub fn remote_max_item_size(&self) -> Option<usize> {
-        self.0.remote_max_item_size()
+        self.inner.remote_max_item_size()
     }
 }
 
@@ -278,7 +352,14 @@ where
 
     /// Receives the value transmitted by the sender.
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-        match ready!(Pin::into_inner(self).0.poll_recv(cx)) {
+        let this = Pin::into_inner(self);
+        if this.terminated {
+            return Poll::Ready(Err(RecvError::Closed));
+        }
+
+        let res = ready!(this.inner.poll_recv(cx));
+        this.terminated = true;
+        match res {
             Ok(Some(v)) => Poll::Ready(Ok(v)),
             Ok(None) => Poll::Ready(Err(RecvError::Closed)),
             Err(err) => Poll::Ready(Err(err.into())),
@@ -286,9 +367,19 @@ where
     }
 }
 
+impl<T, Codec, const MAX_ITEM_SIZE: usize> FusedFuture for Receiver<T, Codec, MAX_ITEM_SIZE>
+where
+    T: DeserializeOwned + Send + 'static,
+    Codec: codec::Codec,
+{
+    fn is_terminated(&self) -> bool {
+        self.terminated
+    }
+}
+
 crate::util::explicit_auto_traits! {
     Receiver[T, Codec, MAX_ITEM_SIZE];
     Send: [T: Send, Codec: Send, const MAX_ITEM_SIZE: usize];
     Sync: [T: Send, Codec: Sync, const MAX_ITEM_SIZE: usize];
-    fields: (inner)
+    fields: { inner, terminated }
 }

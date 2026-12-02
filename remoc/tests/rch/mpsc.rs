@@ -1074,3 +1074,128 @@ async fn receiver_new_closed_transported() {
     println!("Waiting for end of remote receiver");
     assert_eq!(remote_rx.recv().await.unwrap(), None);
 }
+
+/// Waits until `cond` becomes true, failing after a timeout.
+async fn eventually(what: &str, mut cond: impl FnMut() -> bool) {
+    for _ in 0..1000 {
+        if cond() {
+            return;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timeout waiting for {what}");
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_is_closed() {
+    crate::init();
+
+    let (tx, mut rx) = mpsc::channel::<i32, codec::Default>();
+    assert!(!rx.is_closed());
+    tx.send(1).await.unwrap();
+    drop(tx);
+    eventually("receiver to be closed after sender was dropped", || rx.is_closed()).await;
+    assert_eq!(rx.recv().await.unwrap(), Some(1));
+    assert_eq!(rx.recv().await.unwrap(), None);
+
+    let (_tx, mut rx) = mpsc::channel::<i32, codec::Default>();
+    assert!(!rx.is_closed());
+    rx.close();
+    assert!(rx.is_closed());
+
+    let rx: mpsc::Receiver<i32> = mpsc::Receiver::new_closed();
+    assert!(rx.is_closed());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_is_closed_remote_sender() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<mpsc::Sender<i32>>().await;
+
+    let (tx, mut rx) = mpsc::channel();
+    println!("Sending mpsc sender");
+    a_tx.send(tx).await.unwrap();
+    let remote_tx = b_rx.recv().await.unwrap().unwrap();
+
+    remote_tx.send(1).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap(), Some(1));
+    assert!(!rx.is_closed());
+
+    println!("Dropping remote mpsc sender");
+    drop(remote_tx);
+    eventually("receiver to be closed after remote sender was dropped", || rx.is_closed()).await;
+    assert_eq!(rx.recv().await.unwrap(), None);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_timeout() {
+    crate::init();
+
+    let (tx, mut rx) = mpsc::with_local_buffer::<i32, codec::Default>(1);
+    tx.send_timeout(1, Duration::from_millis(100)).await.unwrap();
+
+    println!("Sending to full channel");
+    let err = tx.send_timeout(2, Duration::from_millis(100)).await.unwrap_err();
+    assert!(err.is_timeout());
+    assert!(!err.is_disconnected());
+    assert!(matches!(err, mpsc::SendTimeoutError::Timeout(2)));
+
+    assert_eq!(rx.recv().await.unwrap(), Some(1));
+    tx.send_timeout(3, Duration::from_millis(100)).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap(), Some(3));
+
+    println!("Sending to closed channel");
+    drop(rx);
+    let err = tx.send_timeout(4, Duration::from_secs(10)).await.unwrap_err();
+    assert!(err.is_closed());
+    assert!(matches!(err, mpsc::SendTimeoutError::Closed(4)));
+
+    let tx: mpsc::Sender<i32> = mpsc::Sender::new_closed();
+    assert!(matches!(tx.send_timeout(5, Duration::from_secs(10)).await, Err(mpsc::SendTimeoutError::Closed(5))));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_timeout_remote() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<mpsc::Receiver<i32>>().await;
+
+    let (tx, rx) = mpsc::channel();
+    println!("Sending mpsc receiver");
+    a_tx.send(rx).await.unwrap();
+    let mut remote_rx = b_rx.recv().await.unwrap().unwrap();
+
+    tx.send_timeout(1, Duration::from_secs(10)).await.unwrap();
+    assert_eq!(remote_rx.recv().await.unwrap(), Some(1));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn poll_recv_many() {
+    crate::init();
+
+    let (tx, mut rx) = mpsc::channel::<i32, codec::Default>();
+    for i in 0..5 {
+        tx.send(i).await.unwrap();
+    }
+
+    let mut buffer = Vec::new();
+    let n = future::poll_fn(|cx| rx.poll_recv_many(cx, &mut buffer, 0)).await.unwrap();
+    assert_eq!(n, 0);
+    assert!(buffer.is_empty());
+
+    let n = future::poll_fn(|cx| rx.poll_recv_many(cx, &mut buffer, 3)).await.unwrap();
+    assert_eq!(n, 3);
+    assert_eq!(buffer, [0, 1, 2]);
+
+    let n = future::poll_fn(|cx| rx.poll_recv_many(cx, &mut buffer, 10)).await.unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(buffer, [0, 1, 2, 3, 4]);
+
+    drop(tx);
+    let n = future::poll_fn(|cx| rx.poll_recv_many(cx, &mut buffer, 10)).await.unwrap();
+    assert_eq!(n, 0);
+}

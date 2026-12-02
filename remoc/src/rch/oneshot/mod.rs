@@ -69,7 +69,7 @@ where
     let (tx, rx) = mpsc::with_local_buffer(1);
     let tx = tx.set_buffer();
     let rx = rx.set_buffer();
-    (Sender(tx), Receiver(rx))
+    (Sender(tx), Receiver::new(rx))
 }
 
 /// Makes a local oneshot receiver forwardable to remote endpoints.

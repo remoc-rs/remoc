@@ -311,6 +311,17 @@ where
         }
     }
 
+    /// Receives the next value while blocking the current thread.
+    ///
+    /// See [`recv`](Self::recv) for details.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from an asynchronous execution context.
+    pub fn blocking_recv(&mut self) -> Result<T, RecvError> {
+        wokio::task::block_on(self.recv())
+    }
+
     /// The maximum item size in bytes.
     pub fn max_item_size(&self) -> usize {
         self.rx.max_item_size()

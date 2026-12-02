@@ -39,6 +39,10 @@ pub mod tls_client;
 #[path = "../../../remoc/src/connect/transports/tls_server.rs"]
 pub mod tls_server;
 
+#[cfg(unix)]
+#[path = "../../../remoc/src/connect/transports/unix.rs"]
+pub mod unix;
+
 #[path = "../../../remoc/src/connect/transports/websocket_axum.rs"]
 pub mod websocket_axum;
 

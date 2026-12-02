@@ -8,11 +8,11 @@
 //!
 //! This module collects worked examples for common transports.
 //!
-//! A [UNIX domain socket](https://docs.rs/tokio/1/tokio/net/struct.UnixStream.html)
-//! is used exactly like [TCP](tcp), and any other [AsyncRead] and [AsyncWrite] pair,
-//! such as a [serial link](https://docs.rs/tokio-serial) or a
-//! [Bluetooth L2CAP stream](https://docs.rs/bluer), follows the same pattern.
-//! On Windows, [named pipes](named_pipe) provide a local byte-stream transport.
+//! For local connections, use [Unix domain sockets](unix) or, on Windows,
+//! [named pipes](named_pipe).
+//! Any other [AsyncRead] and [AsyncWrite] pair, such as a
+//! [serial link](https://docs.rs/tokio-serial) or a
+//! [Bluetooth L2CAP stream](https://docs.rs/bluer), follows the same pattern as [TCP](tcp).
 //!
 //! For local processes, the guide to
 //! [Rust IPC over Unix sockets and child-process pipes](https://remoc.rs/ipc.html)
@@ -183,6 +183,24 @@ pub mod websocket {}
 #[doc = include_str!("process.rs")]
 #[doc = "```"]
 pub mod process {}
+
+/// Unix domain sockets, using [Tokio](https://docs.rs/tokio/latest/tokio/net/struct.UnixStream.html).
+///
+/// A [UnixStream](https://docs.rs/tokio/latest/tokio/net/struct.UnixStream.html) is
+/// split into its reading and writing half and handed to
+/// [Connect::io](super::Connect::io), exactly like a TCP socket.
+///
+/// The socket is a file that remains when the server exits, and binding to an
+/// existing file fails. Thus the server removes a socket file that no server is
+/// listening on, but refuses to start if another server still accepts connections.
+///
+/// The server restricts the socket to the current user. Since this happens after
+/// binding, place the socket in a directory that only the current user can access,
+/// such as `$XDG_RUNTIME_DIR`, if other users must never be able to connect.
+#[doc = "```ignore"]
+#[doc = include_str!("unix.rs")]
+#[doc = "```"]
+pub mod unix {}
 
 /// Windows named pipes, using [Tokio](https://docs.rs/tokio/latest/tokio/net/windows/named_pipe/index.html).
 ///

@@ -24,7 +24,7 @@
 //! Remoc is written in 100% safe Rust, builds upon [Tokio], and uses [Serde]
 //! with the compact, forward- and backward-compatible [Postbag] binary codec.
 //! Remoc does not depend on any particular [transport type], so it serves for
-//! inter-process communication over a UNIX socket or pipe as well as over the network.
+//! inter-process communication over a Unix socket or pipe as well as over the network.
 //!
 //! See [**remoc.rs**](https://remoc.rs/) for an illustrated overview,
 //! [benchmarks](https://remoc.rs/benchmarks.html), [examples](https://remoc.rs/examples/rtc.html),
@@ -41,7 +41,7 @@
 //! [Tokio]: tokio
 //! [Serde]: serde
 //! [Postbag]: codec::Postbag
-//! [transport type]: Connect
+//! [transport type]: transports
 //! [remotely observable collections]: robs
 //!
 //! # Introduction
@@ -56,7 +56,7 @@
 //! For that it uses Serde and the [Postbag] binary codec to
 //! serialize and deserialize data as it is transmitted over an underlying
 //! transport, which might be a [TCP network connection], a [QUIC stream], a
-//! [WebSocket], [UNIX pipe], or even a [serial link].
+//! [WebSocket], a [Unix socket], a [child-process pipe], or even a [serial link].
 //! Postbag is designed for protocol evolution, allowing many changes to message
 //! types without requiring both endpoints to be upgraded at once.
 //!
@@ -107,7 +107,8 @@ while let Some(i) = seq_rx.recv().await.unwrap() {
 //! [TCP network connection]: transports::tcp
 //! [QUIC stream]: transports::quic
 //! [WebSocket]: transports::websocket
-//! [UNIX pipe]: transports::process
+//! [Unix socket]: transports::unix
+//! [child-process pipe]: transports::process
 //! [serial link]: https://docs.rs/tokio-serial
 //! [channel]: rch
 //! [remotely callable]: rtc
@@ -149,7 +150,8 @@ while let Some(i) = seq_rx.recv().await.unwrap() {
 //!
 //! A Remoc application normally follows these steps:
 //!
-//! 1. Establish an ordered, reliable transport, such as a TCP or TLS stream.
+//! 1. Establish an ordered, reliable transport, such as a TCP or TLS stream;
+//!    the [transports] module has examples for many transport types.
 //! 2. Call [Connect::io] for a byte stream or [Connect::framed] for a stream of
 //!    binary messages.
 //! 3. Spawn the returned connection future so it can drive all communication.
@@ -178,7 +180,8 @@ while let Some(i) = seq_rx.recv().await.unwrap() {
 //! value and spawn the connection dispatcher for you.
 //!
 //! The [transports] module contains worked examples for TCP, TLS, QUIC, WebSocket,
-//! Windows named pipes, pipes to a child process and aggregated, failure-resilient links.
+//! Unix domain sockets, Windows named pipes, pipes to a child process and aggregated,
+//! failure-resilient links.
 //! For daemon and parent-child applications, see
 //! [IPC over Unix sockets and child-process pipes](https://remoc.rs/ipc.html).
 //!
@@ -362,7 +365,7 @@ async fn connect_server() {
     server(rx).await;
 }
 
-// User-defined data structures needs to implement Serialize
+// User-defined data structures need to implement Serialize
 // and Deserialize.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct CountReq {
@@ -458,9 +461,9 @@ async fn use_counter(mut counter: CounterClient) -> Result<(), CallError> {
 //!
 //! ## Transports
 //!
-//! Browse the [transports module](transports) for adaptable TCP, TLS, QUIC, WebSocket
-//! and child-process examples, including a resilient, reconnecting transport
-//! for unreliable networks.
+//! Browse the [transports module](transports) for adaptable TCP, TLS, QUIC, WebSocket,
+//! Unix domain socket, Windows named pipe and child-process examples, including a
+//! resilient, reconnecting transport for unreliable networks.
 //!
 
 pub mod prelude;

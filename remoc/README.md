@@ -14,8 +14,8 @@ Over a [single underlying transport], such as TCP or TLS, it provides:
 
 Remoc is written in [100% safe Rust], builds upon [Tokio], and uses [Serde]
 with the compact, forward- and backward-compatible [Postbag] binary codec.
-Remoc does not depend on any particular transport type, so it serves for
-inter-process communication over a UNIX socket or pipe as well as over the network.
+Remoc does not depend on any particular [transport type], so it serves for
+inter-process communication over a Unix socket or pipe as well as over the network.
 
 See [**remoc.rs**](https://remoc.rs/) for an illustrated overview,
 [benchmarks](https://remoc.rs/benchmarks.html), [examples](https://remoc.rs/examples/rtc.html),
@@ -37,6 +37,7 @@ and an [RPC library comparison](https://remoc.rs/comparison.html).
 [Tokio]: https://tokio.rs
 [Serde]: https://serde.rs
 [Postbag]: https://crates.io/crates/postbag
+[transport type]: https://docs.rs/remoc/latest/remoc/transports/index.html
 
 [![website](https://img.shields.io/badge/website-remoc.rs-blue)](https://remoc.rs)
 [![crates.io page](https://img.shields.io/crates/v/remoc)](https://crates.io/crates/remoc)
@@ -54,8 +55,8 @@ Remoc extends this programming model to distributed systems by providing
 
 For that it uses Serde and the [Postbag] binary codec to serialize
 and deserialize data as it is transmitted over an underlying transport, which
-might be a [TCP network connection], a [QUIC stream], a [WebSocket], [UNIX pipe],
-or even a [serial link]. Postbag is designed for protocol evolution, allowing many changes
+might be a [TCP network connection], a [QUIC stream], a [WebSocket], a [Unix socket],
+a [child-process pipe], or even a [serial link]. Postbag is designed for protocol evolution, allowing many changes
 to message types without requiring both endpoints to be upgraded at once.
 
 Opening a new channel is straightforward, just send the sender or receiver half
@@ -99,7 +100,8 @@ dependent calls without waiting for each intermediate response.
 [TCP network connection]: https://docs.rs/remoc/latest/remoc/transports/tcp/index.html
 [QUIC stream]: https://docs.rs/remoc/latest/remoc/transports/quic/index.html
 [WebSocket]: https://docs.rs/remoc/latest/remoc/transports/websocket/index.html
-[UNIX pipe]: https://docs.rs/remoc/latest/remoc/transports/process/index.html
+[Unix socket]: https://docs.rs/remoc/latest/remoc/transports/unix/index.html
+[child-process pipe]: https://docs.rs/remoc/latest/remoc/transports/process/index.html
 [serial link]: https://docs.rs/tokio-serial
 [pipelining]: https://docs.rs/remoc/latest/remoc/rtc/index.html#pipelining
 
@@ -117,10 +119,10 @@ Use Remoc to:
   * build distributed applications that exchange [live channels](#channels)
     and objects, not just messages;
   * expose a set of related operations as an ordinary Rust trait and
-    [call it][remote trait calling (RTC)] from the other endpoint,    
-  * talk to a sandboxed or otherwise isolated [child process],
+    [call it][remote trait calling (RTC)] from the other endpoint;
+  * talk to a sandboxed or otherwise isolated [child process];
   * connect a UI to a backend it does not share memory with, including from
-    Rust code compiled to WebAssembly,
+    Rust code compiled to WebAssembly;
   * give a remote endpoint a live, read-only [mirror of a collection]
     that keeps changing.
 
@@ -154,7 +156,8 @@ part of the API can disable default features; see [Crate features](#crate-featur
 
 A Remoc application normally follows these steps:
 
-1. Establish an ordered, reliable transport, such as a TCP or TLS stream.
+1. Establish an ordered, reliable transport, such as a TCP or TLS stream;
+   the [transports] module has examples for many transport types.
 2. Call `Connect::io` for a byte stream or `Connect::framed` for a stream of
    binary messages.
 3. Spawn the returned connection future so it can drive all communication.
@@ -200,7 +203,8 @@ Both hand you a base channel, over which all further channels and remote objects
 are exchanged.
 
 The [transports] module contains worked examples for TCP, TLS, QUIC, WebSocket,
-Windows named pipes, pipes to a child process and aggregated, failure-resilient links.
+Unix domain sockets, Windows named pipes, pipes to a child process and aggregated,
+failure-resilient links.
 For daemon and parent-child applications, see
 [IPC over Unix sockets and child-process pipes](https://remoc.rs/ipc.html).
 
@@ -255,7 +259,7 @@ With suitable Serde attributes, Postbag supports common schema changes:
 An identifier is part of the protocol: changing it is breaking, and an
 identifier retired from one field or variant must not later be reused for
 another. Changes to a field's type and other structural transformations are not
-automatically compatible. 
+automatically compatible.
 
 Use [`codec::recoverable`][recoverable] to confine an incompatible field to its
 default value, or the [versioned] module when the old representation must be
@@ -326,7 +330,7 @@ before doing so.
 
 The following features enable additional data formats (codecs) for transmission:
 
-  * `codec-bincode` provides the Bincode 1 and 2 formats 
+  * `codec-bincode` provides the Bincode 1 and 2 formats
   * `codec-ciborium` provides the CBOR format
   * `codec-json` provides the JSON format
   * `codec-message-pack` provides the MessagePack format
@@ -363,7 +367,7 @@ In the following example the server listens on TCP port 9870 and the client conn
 Then both ends establish a Remoc connection using `Connect::io()` over the TCP connection.
 The connection dispatchers are spawned onto new tasks and the `client()` and `server()` functions
 are called with the established base channel.
-Then, the client creates a new remote MPSC channel and sends it inside a count request to the 
+Then, the client creates a new remote MPSC channel and sends it inside a count request to the
 server.
 The server receives the count request and counts on the provided channel.
 The client receives each counted number over the new channel.
@@ -431,7 +435,7 @@ async fn connect_server() {
     server(rx).await;
 }
 
-// User-defined data structures needs to implement Serialize
+// User-defined data structures need to implement Serialize
 // and Deserialize.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct CountReq {
@@ -560,8 +564,8 @@ The minimum supported Rust version (MSRV) is 1.95.
 
 Development on native platforms is straightforward. Use `cargo test` to run tests as usual.
 
-To run tests in a JavaScript runtime environment (for example `wasm32-unknown-unknown` with `js` feature) 
-install [`wasm-bindgen-test-runner`](https://github.com/wasm-bindgen/wasm-bindgen) and 
+To run tests in a JavaScript runtime environment (for example `wasm32-unknown-unknown` with `js` feature)
+install [`wasm-bindgen-test-runner`](https://github.com/wasm-bindgen/wasm-bindgen) and
 [Google ChromeDriver](https://developer.chrome.com/docs/chromedriver/downloads).
 Then use the following command to execute the test suite:
 

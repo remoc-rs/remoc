@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - transport examples: Unix domain socket client and server
 
+### Fixed
+- chmux: avoid a race condition that could result in a protocol error
+  when a port was accepted or rejected after being closed.
+
 ## 0.20.7 - 2026-12-02
 ### Added
 - rch: `watch::Sender::new` and `Default` for creating a watch sender without receivers

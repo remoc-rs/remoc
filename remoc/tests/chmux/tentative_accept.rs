@@ -101,6 +101,122 @@ async fn confirm_after_tentative_accept() {
     assert!(a_rx.recv().await.unwrap().is_none(), "confirmed port reported an error");
 }
 
+/// Checks that the multiplexer connection still works by opening a new port.
+async fn assert_connection_alive(a_client: &chmux::Client, b_server: &mut chmux::Listener) {
+    let (mut a_tx, _a_rx) = timeout(LIMIT, a_client.connect_port()).await.unwrap().unwrap();
+    let (_b_tx, mut b_rx) = timeout(LIMIT, b_server.accept()).await.unwrap().unwrap().unwrap();
+    a_tx.send("still alive".into()).await.unwrap();
+    assert_eq!(Vec::from(timeout(LIMIT, b_rx.recv()).await.unwrap().unwrap().unwrap()), b"still alive");
+}
+
+/// A tentatively accepted port can be rejected after both endpoints have dropped it.
+///
+/// The rejection must not arrive at the requester after it has freed the port, since
+/// that terminates the whole multiplexer connection.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn reject_after_tentative_accept_of_dropped_port() {
+    crate::init();
+    let (a_client, mut b_server) = connected().await;
+
+    let req = a_client.connect_req().unwrap().pre_connect().await;
+    let (a_tx, a_rx) = timeout(LIMIT, a_client.connect(req)).await.unwrap().unwrap();
+    let b_req = timeout(LIMIT, b_server.inspect()).await.unwrap().unwrap().unwrap();
+    let (b_tx, b_rx, guard) = timeout(LIMIT, b_req.accept_tentatively()).await.unwrap().unwrap();
+
+    // Both endpoints drop the port before the decision has been made.
+    drop((a_tx, a_rx, b_tx, b_rx));
+    wokio::time::sleep(Duration::from_millis(100)).await;
+    guard.reject(false).await;
+    wokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_connection_alive(&a_client, &mut b_server).await;
+}
+
+/// The requester learns about a rejection, even when the tentatively accepted port was
+/// dropped before it was rejected.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn rejection_precedes_closure_of_tentatively_accepted_port() {
+    crate::init();
+    let (a_client, mut b_server) = connected().await;
+
+    let req = a_client.connect_req().unwrap().pre_connect().await;
+    let (_a_tx, mut a_rx) = timeout(LIMIT, a_client.connect(req)).await.unwrap().unwrap();
+    let b_req = timeout(LIMIT, b_server.inspect()).await.unwrap().unwrap().unwrap();
+    let (b_tx, b_rx, guard) = timeout(LIMIT, b_req.accept_tentatively()).await.unwrap().unwrap();
+    drop((b_tx, b_rx));
+
+    // The closure of the port is held back while the decision is pending.
+    assert!(
+        timeout(Duration::from_millis(100), a_rx.recv()).await.is_err(),
+        "port closed before decision was made"
+    );
+
+    guard.reject(true).await;
+    match timeout(LIMIT, a_rx.recv()).await.unwrap() {
+        Err(RecvError::Rejected { no_ports: true }) => (),
+        other => panic!("unexpected receive result: {other:?}"),
+    }
+
+    assert_connection_alive(&a_client, &mut b_server).await;
+}
+
+/// The closure of a tentatively accepted port that was dropped before it was confirmed
+/// is reported once it has been confirmed.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn closure_after_confirmation_of_dropped_port() {
+    crate::init();
+    let (a_client, mut b_server) = connected().await;
+
+    let req = a_client.connect_req().unwrap().pre_connect().await;
+    let (_a_tx, mut a_rx) = timeout(LIMIT, a_client.connect(req)).await.unwrap().unwrap();
+    let b_req = timeout(LIMIT, b_server.inspect()).await.unwrap().unwrap().unwrap();
+    let (b_tx, b_rx, guard) = timeout(LIMIT, b_req.accept_tentatively()).await.unwrap().unwrap();
+    drop((b_tx, b_rx));
+
+    assert!(
+        timeout(Duration::from_millis(100), a_rx.recv()).await.is_err(),
+        "port closed before decision was made"
+    );
+
+    guard.accept();
+    assert!(timeout(LIMIT, a_rx.recv()).await.unwrap().unwrap().is_none(), "confirmed port reported an error");
+
+    assert_connection_alive(&a_client, &mut b_server).await;
+}
+
+/// Dropping a pre-connected request is reported as a rejection to the requester,
+/// not as the closure of the port, and does not disturb the connection, also when
+/// the requester drops the port concurrently.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test(flavor = "multi_thread"))]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn drop_pre_connected_request() {
+    crate::init();
+    let (a_client, mut b_server) = connected().await;
+
+    for i in 0..200 {
+        let req = a_client.connect_req().unwrap().pre_connect().await;
+        assert!(req.is_pre_connected(), "port was not pre-connected");
+        let (a_tx, mut a_rx) = timeout(LIMIT, a_client.connect(req)).await.unwrap().unwrap();
+        let b_req = timeout(LIMIT, b_server.inspect()).await.unwrap().unwrap().unwrap();
+
+        if i % 2 == 0 {
+            drop(b_req);
+            match timeout(LIMIT, a_rx.recv()).await.unwrap() {
+                Err(RecvError::Rejected { no_ports: false }) => (),
+                other => panic!("unexpected receive result: {other:?}"),
+            }
+        } else {
+            drop((a_tx, a_rx));
+            drop(b_req);
+        }
+    }
+
+    assert_connection_alive(&a_client, &mut b_server).await;
+}
+
 /// A request that was not pre-connected cannot be accepted tentatively, since its
 /// requester is still waiting for the accept/reject decision.
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]

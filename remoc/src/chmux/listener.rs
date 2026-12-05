@@ -3,7 +3,12 @@ use futures::{
     stream::Stream,
     task::{Context, Poll},
 };
-use std::{error::Error, fmt, pin::Pin, sync::Arc};
+use std::{
+    error::Error,
+    fmt, mem,
+    pin::Pin,
+    sync::{Arc, PoisonError},
+};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::ReusableBoxFuture;
 
@@ -118,9 +123,18 @@ impl From<TentativeAcceptError> for std::io::Error {
 /// Allows a tentatively accepted connection to be rejected afterwards.
 ///
 /// Dropping this guard confirms the connection.
+///
+/// While the guard exists, the closure of the local [sender](super::Sender) is not
+/// reported to the requester, since the requester must receive a rejection before
+/// it observes the closure of the port.
 pub struct AcceptGuard {
     remote_port: u32,
     tx: mpsc::Sender<PortEvt>,
+    /// Notifies the port sender that the final decision has been enqueued for sending.
+    decision_sent_tx: oneshot::Sender<()>,
+    /// Whether a rejection has been sent.
+    rejected: bool,
+    handle: Spawner,
 }
 
 impl fmt::Debug for AcceptGuard {
@@ -148,8 +162,56 @@ impl AcceptGuard {
     ///
     /// The sender and receiver of the tentatively accepted port should be dropped, since
     /// the requester is only notified when the port is closed.
-    pub async fn reject(self, no_ports: bool) {
-        let _ = self.tx.send(PortEvt::RejectedAfterAccept { remote_port: self.remote_port, no_ports }).await;
+    pub async fn reject(mut self, no_ports: bool) {
+        let Ok(permit) = self.tx.reserve().await else { return };
+        permit.send(PortEvt::RejectedAfterAccept {
+            remote_port: self.remote_port,
+            no_ports,
+            sent_tx: mem::replace(&mut self.decision_sent_tx, oneshot::channel().0),
+        });
+        self.rejected = true;
+    }
+}
+
+impl Drop for AcceptGuard {
+    fn drop(&mut self) {
+        if self.rejected {
+            return;
+        }
+
+        // Confirm through the multiplexer, so that the closure of the port is reported
+        // only after the preceding tentative acceptance has been enqueued for sending.
+        let remote_port = self.remote_port;
+        let sent_tx = mem::replace(&mut self.decision_sent_tx, oneshot::channel().0);
+        let tx = self.tx.clone();
+        self.handle.spawn(async move {
+            let _ = tx.send(PortEvt::ConfirmedAfterAccept { remote_port, sent_tx }).await;
+        });
+    }
+}
+
+/// A port that has been provisionally opened by the remote endpoint.
+pub(super) struct PreConnected {
+    /// Sender of the port.
+    pub sender: Sender,
+    /// Receiver of the port.
+    pub receiver: Receiver,
+    /// Notifies the port sender that the final accept/reject decision has been
+    /// enqueued for sending.
+    pub decision_sent_tx: oneshot::Sender<()>,
+}
+
+impl PreConnected {
+    /// Extracts the decision notification, dropping the sender and receiver of the port.
+    ///
+    /// Returns a notification that notifies nobody, if there is no pre-connected port.
+    fn into_decision_sent_tx(pre_connected: Option<std::sync::Mutex<Self>>) -> oneshot::Sender<()> {
+        match pre_connected {
+            Some(pre_connected) => {
+                pre_connected.into_inner().unwrap_or_else(PoisonError::into_inner).decision_sent_tx
+            }
+            None => oneshot::channel().0,
+        }
     }
 }
 
@@ -162,7 +224,7 @@ pub struct Request {
     wait: bool,
     allocator: PortAllocator,
     tx: mpsc::Sender<PortEvt>,
-    pre_connected: Option<std::sync::Mutex<(Sender, Receiver)>>,
+    pre_connected: Option<std::sync::Mutex<PreConnected>>,
     done: bool,
     handle: Spawner,
 }
@@ -181,7 +243,7 @@ impl fmt::Debug for Request {
 impl Request {
     pub(super) fn new(
         remote_port: u32, id: u32, wait: bool, allocator: PortAllocator, tx: mpsc::Sender<PortEvt>,
-        pre_connected: Option<(Sender, Receiver)>,
+        pre_connected: Option<PreConnected>,
     ) -> Self {
         Self {
             remote_port,
@@ -221,26 +283,6 @@ impl Request {
         self.pre_connected.is_some()
     }
 
-    /// If this is a pre-connected connect request, accept it.
-    ///
-    /// Otherwise returns `None`.
-    async fn accept_pre_connected(&mut self) -> Result<Option<(Sender, Receiver)>, ListenerError> {
-        if self.pre_connected.is_none() {
-            return Ok(None);
-        }
-
-        let reserved_port = self.allocator.reserve().await?;
-        let permit = self.tx.reserve().await.map_err(|_| ListenerError::ChMux)?;
-
-        let mutex = self.pre_connected.take().unwrap();
-        let (sender, receiver) = mutex.into_inner().unwrap();
-
-        permit.send(PortEvt::AcceptedAfterPreConnect { remote_port: self.remote_port, reserved_port });
-        self.done = true;
-
-        Ok(Some((sender, receiver)))
-    }
-
     /// Tentatively accepts the request, so that it can still be rejected afterwards.
     ///
     /// This consumes the request and returns the sender and receiver for the new
@@ -260,12 +302,55 @@ impl Request {
             return Err(TentativeAcceptError::NotPreConnected);
         }
 
-        let remote_port = self.remote_port;
-        let tx = self.tx.clone();
+        let reserved_port = self.allocator.reserve().await.map_err(ListenerError::from)?;
+        let permit = self.tx.reserve().await.map_err(|_| ListenerError::ChMux)?;
 
-        let (sender, receiver) = self.accept_pre_connected().await?.unwrap();
+        let mutex = self.pre_connected.take().unwrap();
+        let PreConnected { sender, receiver, decision_sent_tx } = mutex.into_inner().unwrap();
 
-        Ok((sender, receiver, AcceptGuard { remote_port, tx }))
+        // A tentative acceptance is not the final decision, thus the AcceptGuard notifies.
+        permit.send(PortEvt::AcceptedAfterPreConnect {
+            remote_port: self.remote_port,
+            reserved_port,
+            sent_tx: oneshot::channel().0,
+        });
+        self.done = true;
+
+        Ok((
+            sender,
+            receiver,
+            AcceptGuard {
+                remote_port: self.remote_port,
+                tx: self.tx.clone(),
+                decision_sent_tx,
+                rejected: false,
+                handle: self.handle.clone(),
+            },
+        ))
+    }
+
+    /// If this is a pre-connected connect request, accept it.
+    ///
+    /// Otherwise returns `None`.
+    async fn accept_pre_connected(&mut self) -> Result<Option<(Sender, Receiver)>, ListenerError> {
+        if self.pre_connected.is_none() {
+            return Ok(None);
+        }
+
+        let reserved_port = self.allocator.reserve().await?;
+        let permit = self.tx.reserve().await.map_err(|_| ListenerError::ChMux)?;
+
+        let mutex = self.pre_connected.take().unwrap();
+        let PreConnected { sender, receiver, decision_sent_tx } = mutex.into_inner().unwrap();
+
+        permit.send(PortEvt::AcceptedAfterPreConnect {
+            remote_port: self.remote_port,
+            reserved_port,
+            sent_tx: decision_sent_tx,
+        });
+        self.done = true;
+
+        Ok(Some((sender, receiver)))
     }
 
     /// Accepts the request.
@@ -274,8 +359,8 @@ impl Request {
     /// bidirectional port. It may wait for a local port number when the requester
     /// permits waiting.
     pub async fn accept(mut self) -> Result<(Sender, Receiver), ListenerError> {
-        if let Some(tx_rx) = self.accept_pre_connected().await? {
-            return Ok(tx_rx);
+        if let Some((sender, receiver)) = self.accept_pre_connected().await? {
+            return Ok((sender, receiver));
         }
 
         let reserved = if self.wait {
@@ -295,8 +380,8 @@ impl Request {
 
     /// Accepts the request using the already reserved port.
     async fn accept_reserved(mut self, reserved_port: ReservedPort) -> Result<(Sender, Receiver), ListenerError> {
-        if let Some(tx_rx) = self.accept_pre_connected().await? {
-            return Ok(tx_rx);
+        if let Some((sender, receiver)) = self.accept_pre_connected().await? {
+            return Ok((sender, receiver));
         }
 
         let local_port: AllocatedSidePort = if self.allocator.is_port_side_supported() {
@@ -319,7 +404,14 @@ impl Request {
     pub async fn reject(mut self, no_ports: bool) {
         let reserved_port =
             if self.is_pre_connected() { Some(self.allocator.wait_reserve().await) } else { None };
-        let _ = self.tx.send(PortEvt::Rejected { remote_port: self.remote_port, no_ports, reserved_port }).await;
+        if let Ok(permit) = self.tx.reserve().await {
+            permit.send(PortEvt::Rejected {
+                remote_port: self.remote_port,
+                no_ports,
+                reserved_port,
+                sent_tx: PreConnected::into_decision_sent_tx(self.pre_connected.take()),
+            });
+        }
         self.done = true;
     }
 }
@@ -334,10 +426,18 @@ impl Drop for Request {
         let is_pre_connected = self.pre_connected.is_some();
         let allocator = self.allocator.clone();
         let drop_tx = self.tx.clone();
+        let decision_sent_tx = PreConnected::into_decision_sent_tx(self.pre_connected.take());
 
         self.handle.spawn(async move {
             let reserved_port = if is_pre_connected { Some(allocator.wait_reserve().await) } else { None };
-            let _ = drop_tx.send(PortEvt::Rejected { remote_port, no_ports: false, reserved_port }).await;
+            let _ = drop_tx
+                .send(PortEvt::Rejected {
+                    remote_port,
+                    no_ports: false,
+                    reserved_port,
+                    sent_tx: decision_sent_tx,
+                })
+                .await;
         });
     }
 }

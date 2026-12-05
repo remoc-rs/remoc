@@ -276,6 +276,9 @@ pub struct Sender {
     storage: AnyStorage,
     all_received_supported: bool,
     pre_connected_rx: Option<watch::Receiver<PreConnectState>>,
+    /// The drop of the sender is reported to the remote endpoint only after this
+    /// barrier has been released.
+    drop_barrier_rx: Option<oneshot::Receiver<()>>,
     handle: Spawner,
 }
 
@@ -299,7 +302,7 @@ impl Sender {
         tx: mpsc::Sender<PortEvt>, credits: MixedCreditUser, hangup_recved: Weak<AtomicBool>,
         hangup_notify: Weak<std::sync::Mutex<Option<Vec<oneshot::Sender<()>>>>>, port_allocator: PortAllocator,
         storage: AnyStorage, all_received_supported: bool,
-        pre_connected_rx: Option<watch::Receiver<PreConnectState>>,
+        pre_connected_rx: Option<watch::Receiver<PreConnectState>>, drop_barrier_rx: oneshot::Receiver<()>,
     ) -> Self {
         Self {
             local_port,
@@ -314,6 +317,7 @@ impl Sender {
             storage,
             all_received_supported,
             pre_connected_rx,
+            drop_barrier_rx: Some(drop_barrier_rx),
             handle: Spawner::current(),
         }
     }
@@ -720,7 +724,11 @@ impl Drop for Sender {
     fn drop(&mut self) {
         let tx = self.tx.clone();
         let local_port = self.local_port;
+        let drop_barrier_rx = self.drop_barrier_rx.take();
         self.handle.spawn(async move {
+            if let Some(drop_barrier_rx) = drop_barrier_rx {
+                let _ = drop_barrier_rx.await;
+            }
             let _ = tx.send(PortEvt::SenderDropped { local_port }).await;
         });
     }

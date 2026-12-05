@@ -35,7 +35,7 @@ use super::{
         CreditPool, CreditProvider, CreditUser, GlobalCreditMonitor, MixedCreditUser, PortCreditMonitor,
         UsedGlobalCredit, credit_send_pair, port_credit_monitor,
     },
-    listener::{Listener, RemoteConnectMsg, Request},
+    listener::{Listener, PreConnected, RemoteConnectMsg, Request},
     msg::{DataCredits, ExchangedCfg, GlobalCredits, MultiplexMsg, PortDataItem},
     port_allocator::{
         AllocatedLocalPort, AllocatedSidePort, ConnectReqCredit, PortAllocator, PortReq, PortReqOpts,
@@ -50,6 +50,11 @@ use wokio::time::{sleep, timeout};
 /// Multiplexer protocol error.
 fn protocol_err<SinkError, StreamError>(msg: impl AsRef<str>) -> super::ChMuxError<SinkError, StreamError> {
     super::ChMuxError::Protocol(msg.as_ref().to_string())
+}
+
+/// Returns an already released drop barrier for a [ChMux::create_port].
+fn no_drop_barrier() -> oneshot::Receiver<()> {
+    oneshot::channel().1
 }
 
 /// Port state.
@@ -117,8 +122,10 @@ pub(super) enum PortEvt {
     AcceptedAfterPreConnect {
         /// Remote port.
         remote_port: u32,
-        /// Reserved port for pre-connect pool.        
+        /// Reserved port for pre-connect pool.
         reserved_port: ReservedPort,
+        /// Notified when the acceptance has been enqueued for sending.
+        sent_tx: oneshot::Sender<()>,
     },
     /// Connection was rejected.
     Rejected {
@@ -128,6 +135,18 @@ pub(super) enum PortEvt {
         no_ports: bool,
         /// Reserved port for pre-connect pool, if this was a pre-connected request.
         reserved_port: Option<ReservedPort>,
+        /// Notified when the rejection has been enqueued for sending.
+        sent_tx: oneshot::Sender<()>,
+    },
+    /// Tentatively accepted connection was confirmed.
+    ///
+    /// This sends no message, but must be processed after the tentative acceptance.
+    ConfirmedAfterAccept {
+        /// Remote port.
+        remote_port: u32,
+        /// Notified when processed, i.e. after the tentative acceptance has been
+        /// enqueued for sending.
+        sent_tx: oneshot::Sender<()>,
     },
     /// Tentatively accepted connection was rejected afterwards.
     RejectedAfterAccept {
@@ -135,6 +154,8 @@ pub(super) enum PortEvt {
         remote_port: u32,
         /// True if rejection due to no ports available.
         no_ports: bool,
+        /// Notified when the rejection has been enqueued for sending.
+        sent_tx: oneshot::Sender<()>,
     },
     /// Send message with content.
     SendData {
@@ -564,10 +585,12 @@ where
     }
 
     /// Create port in port registry and return associated sender and receiver.
+    ///
+    /// The drop of the sender is reported only after `drop_barrier_rx` has been released.
     #[tracing::instrument(level = "trace", skip(self))]
     fn create_port(
         &mut self, local_port: AllocatedSidePort, remote_port: SidePort,
-        pre_connect_credit: Option<ConnectReqCredit>,
+        pre_connect_credit: Option<ConnectReqCredit>, drop_barrier_rx: oneshot::Receiver<()>,
     ) -> (Sender, Receiver) {
         let local_port_num = local_port.side_port();
 
@@ -623,6 +646,7 @@ where
             self.storage.clone(),
             self.remote_cfg.received_report,
             pre_connected_rx.clone(),
+            drop_barrier_rx,
         );
 
         let receiver = Receiver::new(
@@ -980,8 +1004,12 @@ where
                         Some(pre_connect_credit) => {
                             let local_port = AllocatedSidePort::Local(port);
                             let remote_port = local_port.side_port();
-                            let (sender, receiver) =
-                                self.create_port(local_port, remote_port, Some(pre_connect_credit));
+                            let (sender, receiver) = self.create_port(
+                                local_port,
+                                remote_port,
+                                Some(pre_connect_credit),
+                                no_drop_barrier(),
+                            );
                             let _ = response_tx.send(ConnectRsp::Accepted(sender, receiver));
                             true
                         }
@@ -1011,12 +1039,13 @@ where
                     permit,
                     MultiplexMsg::PortOpened { client_port: remote_port, server_port: local_port.side_port() },
                 );
-                let (sender, receiver) = self.create_port(local_port, SidePort::Remote(remote_port), None);
+                let (sender, receiver) =
+                    self.create_port(local_port, SidePort::Remote(remote_port), None, no_drop_barrier());
                 let _ = port_tx.send((sender, receiver));
             }
 
             // Pre-connected remote connect request was accepted by local listener.
-            GlobalEvt::Port(PortEvt::AcceptedAfterPreConnect { remote_port, reserved_port }) => {
+            GlobalEvt::Port(PortEvt::AcceptedAfterPreConnect { remote_port, reserved_port, sent_tx }) => {
                 if !self.outstanding_remote_port_requests.remove(&remote_port) {
                     panic!("Accepted non-outstanding pre-connected remote port {remote_port} request");
                 }
@@ -1028,10 +1057,11 @@ where
                         server_port: SidePort::Remote(remote_port),
                     },
                 );
+                let _ = sent_tx.send(());
             }
 
             // Remote connect request was rejected by local listener.
-            GlobalEvt::Port(PortEvt::Rejected { remote_port, no_ports, reserved_port }) => {
+            GlobalEvt::Port(PortEvt::Rejected { remote_port, no_ports, reserved_port, sent_tx }) => {
                 if !self.outstanding_remote_port_requests.remove(&remote_port) {
                     panic!("Rejected non-outstanding remote port {remote_port} request");
                 }
@@ -1039,14 +1069,22 @@ where
                     self.pre_connect_port_pool.push_back(reserved_port);
                 }
                 send_msg(permit, MultiplexMsg::Rejected { client_port: remote_port, no_ports });
+                let _ = sent_tx.send(());
+            }
+
+            // Tentatively accepted remote connect request was confirmed by local listener.
+            GlobalEvt::Port(PortEvt::ConfirmedAfterAccept { remote_port, sent_tx }) => {
+                tracing::trace!(remote_port, "tentatively accepted port confirmed");
+                let _ = sent_tx.send(());
             }
 
             // Tentatively accepted remote connect request was rejected afterwards by local listener.
             //
             // The port request is not outstanding anymore and the pre-connect port pool has already
             // been replenished when the request was tentatively accepted.
-            GlobalEvt::Port(PortEvt::RejectedAfterAccept { remote_port, no_ports }) => {
+            GlobalEvt::Port(PortEvt::RejectedAfterAccept { remote_port, no_ports, sent_tx }) => {
                 send_msg(permit, MultiplexMsg::Rejected { client_port: remote_port, no_ports });
+                let _ = sent_tx.send(());
             }
 
             // Send data from port.
@@ -1073,8 +1111,12 @@ where
                             Some(pre_connect_credit) => {
                                 let local_port = AllocatedSidePort::Local(port_req.port);
                                 let remote_port = local_port.side_port();
-                                let (sender, receiver) =
-                                    self.create_port(local_port, remote_port, Some(pre_connect_credit));
+                                let (sender, receiver) = self.create_port(
+                                    local_port,
+                                    remote_port,
+                                    Some(pre_connect_credit),
+                                    no_drop_barrier(),
+                                );
                                 let _ = response_tx.send(ConnectRsp::Accepted(sender, receiver));
                             }
                             None => {
@@ -1251,9 +1293,10 @@ where
                         )));
                     };
 
+                    let (decision_sent_tx, drop_barrier_rx) = oneshot::channel();
                     let (sender, receiver) =
-                        self.create_port(local_port.into(), SidePort::Remote(client_port), None);
-                    Some((sender, receiver))
+                        self.create_port(local_port.into(), SidePort::Remote(client_port), None, drop_barrier_rx);
+                    Some(PreConnected { sender, receiver, decision_sent_tx })
                 } else {
                     None
                 };
@@ -1286,8 +1329,12 @@ where
                 match entry.get_mut() {
                     PortState::Connecting { .. } => {
                         let PortState::Connecting { port, response_tx } = entry.remove() else { unreachable!() };
-                        let (sender, receiver) =
-                            self.create_port(AllocatedSidePort::Local(port), server_port, None);
+                        let (sender, receiver) = self.create_port(
+                            AllocatedSidePort::Local(port),
+                            server_port,
+                            None,
+                            no_drop_barrier(),
+                        );
                         let _ = response_tx.send(ConnectRsp::Accepted(sender, receiver));
                     }
                     PortState::Connected {
@@ -1440,9 +1487,14 @@ where
                                 )));
                             };
 
-                            let (sender, receiver) =
-                                self.create_port(local_port.into(), SidePort::Remote(port.port), None);
-                            Some((sender, receiver))
+                            let (decision_sent_tx, drop_barrier_rx) = oneshot::channel();
+                            let (sender, receiver) = self.create_port(
+                                local_port.into(),
+                                SidePort::Remote(port.port),
+                                None,
+                                drop_barrier_rx,
+                            );
+                            Some(PreConnected { sender, receiver, decision_sent_tx })
                         } else {
                             None
                         };

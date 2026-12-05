@@ -17,10 +17,16 @@ authors = { workspace = true }
 default = ["full"]
 
 # Enables all features below, but no additional codecs.
-full = ["otel", "serde", "rch", "rfn", "robj", "robs", "rtc"]
+full = ["otel_0_32", "serde", "rch", "rfn", "robj", "robs", "rtc"]
 
 # Links the spans of remote calls into OpenTelemetry traces.
-otel = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
+# Enable the feature matching the OpenTelemetry version used by your application.
+otel_0_32 = ["otel_common", "dep:opentelemetry_0_32", "dep:tracing-opentelemetry_0_33"]
+otel_0_33 = ["otel_common", "dep:opentelemetry_0_33", "dep:tracing-opentelemetry_0_34"]
+# Functionality shared by all OpenTelemetry versions; enabled by the features above.
+otel_common = []
+# Deprecated: use otel_0_32 or the feature matching your OpenTelemetry version.
+otel = ["otel_0_32"]
 
 # Codec module and serialization of configuration and error types.
 serde = ["dep:serde", "dep:postbag"]
@@ -104,12 +110,16 @@ wokio = { version = "0.1" }
 tokio = { version = "1.43", features = ["macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1.29"
-opentelemetry = { version = "0.32", default-features = false, features = ["trace"], optional = true }
-tracing-opentelemetry = { version = "0.33", default-features = false, optional = true }
 bytes = { version = "1", features = ["serde"] }
 byteorder = "1.4"
 uuid = { version = "1.15", features = ["serde", "v4"] }
 serde = { version = "1.0", features = ["derive"], optional = true }
+
+# OpenTelemetry
+opentelemetry_0_32 = { package = "opentelemetry", version = "0.32", default-features = false, features = ["trace"], optional = true }
+tracing-opentelemetry_0_33 = { package = "tracing-opentelemetry", version = "0.33", default-features = false, optional = true }
+opentelemetry_0_33 = { package = "opentelemetry", version = "0.33", default-features = false, features = ["trace"], optional = true }
+tracing-opentelemetry_0_34 = { package = "tracing-opentelemetry", version = "0.34", default-features = false, optional = true }
 
 # Codecs
 postbag = { version = "1.1", optional = true }
@@ -141,7 +151,7 @@ tokio-test = "0.4"
 
 
 [package.metadata.docs.rs]
-features = ["full", "full-codecs"]
+features = ["full", "full-codecs", "otel_0_33"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 

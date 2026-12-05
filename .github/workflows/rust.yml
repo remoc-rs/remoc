@@ -360,6 +360,7 @@ jobs:
           - robj
           - robs
           - rtc
+          - rtc,rfn,otel_0_33
 
     steps:
       - name: Checkout sources

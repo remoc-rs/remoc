@@ -283,6 +283,13 @@ distributed trace in your collector.
 Without it, a random span id is recorded on both spans, so that the log lines
 of client and server can still be matched.
 
+Enable the crate feature matching the OpenTelemetry version used by your application:
+
+| Crate feature | `opentelemetry` | `tracing-opentelemetry` |
+|---------------|-----------------|-------------------------|
+| `otel_0_32`   | 0.32            | 0.33                    |
+| `otel_0_33`   | 0.33            | 0.34                    |
+
 [tracing]: https://docs.rs/tracing
 [OpenTelemetry]: https://opentelemetry.io
 
@@ -299,13 +306,23 @@ The following features are available:
   * `robj` enables remote object utilities provided by the `robj` module.
   * `robs` enables remotely observable collections provided by the `robs` module.
   * `rtc` enables remote trait calling provided by the `rtc` module.
-  * `otel` links the spans of remote calls into OpenTelemetry traces, see
-    [Distributed tracing](#distributed-tracing).
+  * `otel_0_32` and `otel_0_33` link the spans of remote calls into OpenTelemetry
+    traces, see [Distributed tracing](#distributed-tracing).
 
-The meta-feature `full` enables all features from above but no additional codecs.
+The meta-feature `full` enables all features from above except `otel_0_33`,
+but no additional codecs.
 By default the `full` feature is enabled.
 
 ### Data formats for transmission (codecs)
+
+Remoc uses the full [Postbag codec] by default, and this is the recommended
+choice for most applications because it combines compact binary encoding with
+schema evolution support.
+Alternative codecs are available for specialized requirements, such as
+interoperating with an existing format or making a different size,
+human-readability, or performance trade-off. Choosing one also changes the
+protocol's compatibility properties, so review that codec's documentation
+before doing so.
 
 The following features enable additional data formats (codecs) for transmission:
 
@@ -317,14 +334,6 @@ The following features enable additional data formats (codecs) for transmission:
 
 The feature `full-codecs` enables all additional data formats.
 
-Remoc uses the full [Postbag codec] by default, and this is the recommended
-choice for most applications because it combines compact binary encoding with
-schema evolution support.
-Alternative codecs are available for specialized requirements, such as
-interoperating with an existing format or making a different size,
-human-readability, or performance trade-off. Choosing one also changes the
-protocol's compatibility properties, so review that codec's documentation
-before doing so.
 
 ### JavaScript and web support
 

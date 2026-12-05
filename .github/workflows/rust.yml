@@ -277,7 +277,7 @@ jobs:
         uses: baptiste0928/cargo-install@v3
         with:
           crate: wasm-bindgen-cli
-          version: "0.2.129"
+          version: "0.2.130"
 
       - name: Install ChromeDriver
         if: matrix.runtime == 'browser'

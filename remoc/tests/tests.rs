@@ -43,14 +43,140 @@ mod versioned;
 
 static INIT: Once = Once::new();
 
+/// Timestamps of log messages; the time is not available on WebAssembly.
+#[cfg(not(target_family = "wasm"))]
+type Timer = tracing_subscriber::fmt::time::SystemTime;
+#[cfg(target_family = "wasm")]
+type Timer = NoTime;
+
+/// Omits the timestamps of log messages.
+#[cfg(target_family = "wasm")]
+#[derive(Default)]
+struct NoTime;
+
+#[cfg(target_family = "wasm")]
+impl tracing_subscriber::fmt::time::FormatTime for NoTime {
+    fn format_time(&self, _w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+/// Installs the global tracing subscriber.
+///
+/// It logs as specified by the `RUST_LOG` environment variable and forwards
+/// to the layer registered by [`test_layer`] on the current thread.
 pub fn init() {
     INIT.call_once(|| {
-        use tracing_subscriber::{filter::EnvFilter, fmt::format::FmtSpan};
-        tracing_subscriber::fmt::fmt()
-            .with_env_filter(EnvFilter::from_default_env())
-            .with_span_events(FmtSpan::NEW)
+        use tracing_subscriber::{
+            Layer, filter::EnvFilter, fmt::format::FmtSpan, layer::SubscriberExt, util::SubscriberInitExt,
+        };
+        tracing_subscriber::registry()
+            .with(test_layer::Forwarder.with_filter(test_layer::filter()))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_span_events(FmtSpan::NEW)
+                    .with_timer(Timer::default())
+                    .with_filter(EnvFilter::from_default_env()),
+            )
             .init();
     });
+}
+
+pub use test_layer::test_layer;
+
+/// Forwarding of the global tracing subscriber to the layer of a test.
+///
+/// A test cannot install a tracing subscriber of its own, since the tasks of
+/// Remoc outlive the test. Their spans, created by the subscriber of the test,
+/// would then be closed while the global subscriber is the default, which panics
+/// in `tracing_subscriber::Registry`, since it releases the parent of a closed
+/// span using the default subscriber.
+/// Thus all spans live in the registry of the global subscriber and a test
+/// only registers a layer to observe them.
+mod test_layer {
+    use std::{cell::RefCell, sync::Arc};
+    use tracing::{Event, Metadata, span};
+    use tracing_subscriber::{
+        Layer, Registry,
+        filter::{DynFilterFn, dynamic_filter_fn},
+        layer::Context,
+    };
+
+    type DynLayer = Arc<dyn Layer<Registry> + Send + Sync>;
+
+    thread_local! {
+        static CURRENT: RefCell<Option<DynLayer>> = const { RefCell::new(None) };
+    }
+
+    /// Registers the layer of a test on the current thread, until the returned guard is dropped.
+    ///
+    /// All spans and events are enabled while it is registered.
+    #[must_use = "the layer is unregistered when the guard is dropped"]
+    pub fn test_layer(layer: impl Layer<Registry> + Send + Sync) -> TestLayerGuard {
+        crate::init();
+        CURRENT.with(|current| *current.borrow_mut() = Some(Arc::new(layer)));
+        TestLayerGuard
+    }
+
+    /// Unregisters the layer of the test when dropped.
+    pub struct TestLayerGuard;
+
+    impl Drop for TestLayerGuard {
+        fn drop(&mut self) {
+            CURRENT.with(|current| *current.borrow_mut() = None);
+        }
+    }
+
+    /// The registered layer, if any.
+    fn current() -> Option<DynLayer> {
+        CURRENT.try_with(|current| current.borrow().clone()).ok().flatten()
+    }
+
+    /// Enables spans and events while a layer is registered on the current thread.
+    pub(super) fn filter() -> DynFilterFn<Registry> {
+        dynamic_filter_fn(|_: &Metadata, _: &Context<Registry>| current().is_some())
+    }
+
+    /// Forwards to the registered layer.
+    pub(super) struct Forwarder;
+
+    impl Layer<Registry> for Forwarder {
+        fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: Context<'_, Registry>) {
+            if let Some(layer) = current() {
+                layer.on_new_span(attrs, id, ctx);
+            }
+        }
+
+        fn on_record(&self, id: &span::Id, values: &span::Record<'_>, ctx: Context<'_, Registry>) {
+            if let Some(layer) = current() {
+                layer.on_record(id, values, ctx);
+            }
+        }
+
+        fn on_event(&self, event: &Event<'_>, ctx: Context<'_, Registry>) {
+            if let Some(layer) = current() {
+                layer.on_event(event, ctx);
+            }
+        }
+
+        fn on_enter(&self, id: &span::Id, ctx: Context<'_, Registry>) {
+            if let Some(layer) = current() {
+                layer.on_enter(id, ctx);
+            }
+        }
+
+        fn on_exit(&self, id: &span::Id, ctx: Context<'_, Registry>) {
+            if let Some(layer) = current() {
+                layer.on_exit(id, ctx);
+            }
+        }
+
+        fn on_close(&self, id: span::Id, ctx: Context<'_, Registry>) {
+            if let Some(layer) = current() {
+                layer.on_close(id, ctx);
+            }
+        }
+    }
 }
 
 #[macro_export]

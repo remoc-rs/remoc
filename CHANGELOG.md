@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by the `otel_0_33` crate feature and the `tracing::otel_0_33` module
 - tracing: `otel_0_32` crate feature and `tracing::otel_0_32` module for OpenTelemetry 0.32
   (with `tracing-opentelemetry` 0.33)
+- support for Node.js as JavaScript runtime environment with the `js` crate feature
 
 ### Deprecated
 - tracing: the `otel` crate feature is deprecated

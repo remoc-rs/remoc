@@ -46,7 +46,7 @@ robs = ["rch"]
 # Remote trait calling.
 rtc = ["rch", "remoc_macro"]
 
-# Support for JavaScript runtime environments, such as web browsers.
+# Support for JavaScript runtime environments, i.e. web browsers and Node.js.
 js = [
     "wokio/web",
     "dep:getrandom",
@@ -106,7 +106,7 @@ remoc_macro = { version = "=0.20.8", path = "../remoc_macro", optional = true }
 
 custom_debug = "0.6"
 futures = { version = "0.3.31", default-features = false, features = ["std"] }
-wokio = { version = "0.1" }
+wokio = { version = "0.1.4" }
 tokio = { version = "1.43", features = ["macros", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = "0.1.29"

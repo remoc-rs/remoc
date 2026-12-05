@@ -342,10 +342,10 @@ The feature `full-codecs` enables all additional data formats.
 ### JavaScript and web support
 
 Remoc supports compiling to the WebAssembly targets `wasm32-unknown-unknown`,
-`wasm32-wasip1` and `wasm32-wasip1-threads`. If you are targeting a JavaScript
-runtime environment (like a web browser) you must enable the `js` crate feature.
-This will enable JavaScript promises support and spawn tasks onto the browser's
-native event queue.
+`wasm32-wasip1` and `wasm32-wasip1-threads`. Web browsers and Node.js are both
+supported as JavaScript runtime environments. If you are targeting one, you must
+enable the `js` crate feature. This enables support for JavaScript promises and
+spawns tasks onto the JavaScript event loop.
 
 ### Compile time
 
@@ -564,19 +564,31 @@ The minimum supported Rust version (MSRV) is 1.95.
 
 Development on native platforms is straightforward. Use `cargo test` to run tests as usual.
 
-To run tests in a JavaScript runtime environment (for example `wasm32-unknown-unknown` with `js` feature)
-install [`wasm-bindgen-test-runner`](https://github.com/wasm-bindgen/wasm-bindgen) and
-[Google ChromeDriver](https://developer.chrome.com/docs/chromedriver/downloads).
-Then use the following command to execute the test suite:
+To run tests in a JavaScript runtime environment (`wasm32-unknown-unknown` with the `js` feature)
+install [`wasm-bindgen-test-runner`](https://github.com/wasm-bindgen/wasm-bindgen) from the
+`wasm-bindgen-cli` crate. Its version must match the version of `wasm-bindgen` in `Cargo.lock`.
+
+To run the test suite in [Node.js](https://nodejs.org/), make sure `node` is in your `PATH`
+and use the following command:
+
+```
+WASM_BINDGEN_TEST_TIMEOUT=90 \
+    cargo +nightly test --target wasm32-unknown-unknown \
+    --features js --release --tests
+```
+
+To run the test suite in a web browser, additionally install
+[Google ChromeDriver](https://developer.chrome.com/docs/chromedriver/downloads)
+and use the following command:
 
 ```
 WASM_BINDGEN_USE_BROWSER=1 WASM_BINDGEN_TEST_TIMEOUT=90 \
     cargo +nightly test --target wasm32-unknown-unknown \
-    --all-features --release --tests
+    --features js --release --tests
 ```
 
-A proper web-compatible runtime environment is required. Thus Node.js will not work. Deno should
-work, but it currently has some issues with the interaction between WebAssembly and async execution.
+Deno should work as well, but it currently has some issues with the interaction between
+WebAssembly and async execution.
 
 
 ## Sponsors

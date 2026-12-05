@@ -13,7 +13,7 @@ use remoc::{
     tracing::Tracing,
 };
 use tracing::{Instrument, Level, info_span, level_filters::LevelFilter};
-use tracing_subscriber::{Layer, layer::SubscriberExt};
+use tracing_subscriber::Layer;
 
 use crate::loop_channel;
 
@@ -99,10 +99,8 @@ async fn traced_call(recorder: &Recorder, call: impl Future<Output = i16>) -> (C
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn no_spans_by_default() {
-    crate::init();
-
     let recorder = Recorder::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
+    let _guard = crate::test_layer(recorder.clone());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<RFn<_, _>>().await;
 
@@ -122,10 +120,8 @@ async fn no_spans_by_default() {
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn spans_follow_settings() {
-    crate::init();
-
     let recorder = Recorder::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
+    let _guard = crate::test_layer(recorder.clone());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<RFn<_, _>>().await;
 
@@ -194,10 +190,8 @@ async fn spans_follow_settings() {
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn rfn_mut_and_once_spans() {
-    crate::init();
-
     let recorder = Recorder::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
+    let _guard = crate::test_layer(recorder.clone());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<(RFnMut<_, _>, RFnOnce<_, _>)>().await;
 

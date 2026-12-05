@@ -253,9 +253,16 @@ jobs:
         run: cargo test
 
   test-wasm:
-    name: Test wasm32-unknown-unknown target
+    name: Test wasm32-unknown-unknown target in ${{ matrix.runtime }}
     needs: [msrv]
     runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime:
+          - browser
+          - node
 
     steps:
       - name: Checkout sources
@@ -273,15 +280,27 @@ jobs:
           version: "0.2.129"
 
       - name: Install ChromeDriver
+        if: matrix.runtime == 'browser'
         uses: nanasess/setup-chromedriver@v2
+
+      - name: Show Node.js version
+        if: matrix.runtime == 'node'
+        run: node --version
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run WebAssembly tests
+      - name: Run WebAssembly tests in browser
+        if: matrix.runtime == 'browser'
         env:
           CHROMEDRIVER: /usr/local/bin/chromedriver
           WASM_BINDGEN_USE_BROWSER: 1
+          WASM_BINDGEN_TEST_TIMEOUT: 90
+        run: cargo +nightly test --target wasm32-unknown-unknown --features js --release --tests
+
+      - name: Run WebAssembly tests in Node.js
+        if: matrix.runtime == 'node'
+        env:
           WASM_BINDGEN_TEST_TIMEOUT: 90
         run: cargo +nightly test --target wasm32-unknown-unknown --features js --release --tests
 

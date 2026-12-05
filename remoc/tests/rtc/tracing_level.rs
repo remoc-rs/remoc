@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use remoc::{prelude::*, rtc::CallError, tracing::Tracing};
 use tracing::Level;
-use tracing_subscriber::{Layer, layer::SubscriberExt};
+use tracing_subscriber::Layer;
 
 use crate::loop_channel;
 
@@ -113,10 +113,8 @@ where
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn tracing_level_is_applied() {
-    crate::init();
-
     let recorder = SpanRecorder::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
+    let _guard = crate::test_layer(recorder.clone());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<LeveledClient>().await;
 
@@ -154,10 +152,8 @@ async fn tracing_level_is_applied() {
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn tracing_setting_of_client() {
-    crate::init();
-
     let recorder = SpanRecorder::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
+    let _guard = crate::test_layer(recorder.clone());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<LeveledClient>().await;
 
@@ -210,10 +206,8 @@ impl Untraced for UntracedObj {
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn no_span_by_default() {
-    crate::init();
-
     let recorder = SpanRecorder::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
+    let _guard = crate::test_layer(recorder.clone());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<UntracedClient>().await;
 
@@ -304,10 +298,8 @@ where
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn random_span_id_correlates_spans() {
-    crate::init();
-
     let recorder = IdRecorder::default();
-    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(recorder.clone()));
+    let _guard = crate::test_layer(recorder.clone());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<LeveledClient>().await;
 

@@ -74,12 +74,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
 /// returning what was logged.
 async fn served_with(monitor: LogMonitor) -> String {
     let captured = Captured::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(captured.clone())
-        .with_max_level(Level::TRACE)
-        .without_time()
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let _guard = crate::test_layer(tracing_subscriber::fmt::layer().with_writer(captured.clone()).without_time());
 
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<GreeterClient>().await;
 

@@ -1,5 +1,6 @@
 mod cancel;
 mod channel;
+mod connect_queue;
 mod forward;
 mod frame_length;
 mod global_credits;

@@ -5,7 +5,7 @@ use futures::{
     stream::{Stream, StreamExt},
 };
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry},
+    collections::{BTreeSet, HashMap, VecDeque, hash_map::Entry},
     convert::TryFrom,
     error::Error,
     fmt,
@@ -39,7 +39,7 @@ use super::{
     msg::{DataCredits, ExchangedCfg, GlobalCredits, MultiplexMsg, PortDataItem},
     port_allocator::{
         AllocatedLocalPort, AllocatedSidePort, ConnectReqCredit, PortAllocator, PortReq, PortReqOpts,
-        ReservedPort, SidePort,
+        RemotePortRequests, ReservedPort, SidePort,
     },
     receiver::{PortReceiveMsg, ReceivedData, ReceivedPortRequests, Receiver},
     sender::Sender,
@@ -300,7 +300,7 @@ pub struct ChMux<TransportSink, TransportStream> {
     /// Open ports, either opened locally or by remote endpoint.
     ports: HashMap<SidePort, PortState>,
     /// Outstanding requests by the remote endpoint for connecting ports.
-    outstanding_remote_port_requests: HashSet<u32>,
+    remote_port_requests: RemotePortRequests,
     /// Sender from channels to event loop.
     channel_tx: mpsc::Sender<PortEvt>,
     /// Channel receiver of event loop.
@@ -433,7 +433,7 @@ where
             listen_tx: Some((listen_wait_tx, listen_no_wait_tx)),
             port_allocator: port_allocator.clone(),
             ports: HashMap::new(),
-            outstanding_remote_port_requests: HashSet::new(),
+            remote_port_requests: RemotePortRequests::default(),
             channel_tx,
             channel_rx: Some(channel_rx),
             high_priority_channel_tx,
@@ -569,7 +569,7 @@ where
         // Ensures that local listener or all remote clients are dropped.
         terminate &= self.listen_tx.is_none() || self.remote_client_dropped;
         // No remote port requests are outstanding.
-        terminate &= self.outstanding_remote_port_requests.is_empty();
+        terminate &= self.remote_port_requests.is_empty();
         // If goodbye has been sent, we request connection termination,
         // possibly even with still connected ports.
         terminate |= self.goodbye_sent;
@@ -1032,7 +1032,7 @@ where
 
             // Remote connect request was accepted by local listener.
             GlobalEvt::Port(PortEvt::Accepted { local_port, remote_port, port_tx }) => {
-                if !self.outstanding_remote_port_requests.remove(&remote_port) {
+                if !self.remote_port_requests.remove(remote_port) {
                     panic!("Accepted non-outstanding remote port {remote_port} request");
                 }
                 send_msg(
@@ -1046,7 +1046,7 @@ where
 
             // Pre-connected remote connect request was accepted by local listener.
             GlobalEvt::Port(PortEvt::AcceptedAfterPreConnect { remote_port, reserved_port, sent_tx }) => {
-                if !self.outstanding_remote_port_requests.remove(&remote_port) {
+                if !self.remote_port_requests.remove(remote_port) {
                     panic!("Accepted non-outstanding pre-connected remote port {remote_port} request");
                 }
                 self.pre_connect_port_pool.push_back(reserved_port);
@@ -1062,7 +1062,7 @@ where
 
             // Remote connect request was rejected by local listener.
             GlobalEvt::Port(PortEvt::Rejected { remote_port, no_ports, reserved_port, sent_tx }) => {
-                if !self.outstanding_remote_port_requests.remove(&remote_port) {
+                if !self.remote_port_requests.remove(remote_port) {
                     panic!("Rejected non-outstanding remote port {remote_port} request");
                 }
                 if let Some(reserved_port) = reserved_port {
@@ -1272,12 +1272,12 @@ where
 
             // Open port request from remote endpoint.
             MultiplexMsg::OpenPort { client_port, wait, id, pre_connect } => {
-                if !self.outstanding_remote_port_requests.insert(client_port) {
+                if !self.remote_port_requests.add_connect(client_port) {
                     return Err(protocol_err(format!(
                         "remote endpoint sent OpenPort request for same remote port {client_port} twice"
                     )));
                 }
-                if self.outstanding_remote_port_requests.len() > self.local_cfg.connect_queue as usize {
+                if self.remote_port_requests.credited() > self.local_cfg.connect_queue as usize {
                     return Err(protocol_err("remote endpoint sent too many OpenPort requests"));
                 }
 
@@ -1467,7 +1467,12 @@ where
                 let requests = ports
                     .into_iter()
                     .map(|port| {
-                        if !self.outstanding_remote_port_requests.insert(port.port) {
+                        let added = if port.pre_connect {
+                            self.remote_port_requests.add_pre_connect(port.port)
+                        } else {
+                            self.remote_port_requests.add_received(port.port)
+                        };
+                        if !added {
                             return Err(protocol_err(format!(
                                 "remote endpoint sent PortData request for same remote port {} twice",
                                 port.port

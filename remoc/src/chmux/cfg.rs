@@ -214,7 +214,11 @@ pub struct Cfg {
     /// By default this is 64.
     /// This must not be zero.
     pub transport_receive_queue: usize,
-    /// Maximum number of outstanding connection requests and pre-connected ports.
+    /// Maximum number of outstanding connection requests made via
+    /// [Client::connect](super::Client::connect) and pre-connected ports.
+    ///
+    /// Ports sent over an existing port without pre-connecting are not counted;
+    /// they are limited by the flow control of that port instead.
     ///
     /// A pre-connected port allows its remote endpoint to start sending data before the
     /// local listener accepts the connection request. Therefore, this is the one port limit

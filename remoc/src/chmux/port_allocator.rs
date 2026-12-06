@@ -858,3 +858,68 @@ impl ConnectReq {
         self.opts.pre_connect_credit.is_some()
     }
 }
+
+/// Outstanding port requests by the remote endpoint, by remote port number.
+///
+/// A remote port number can be part of at most one outstanding request.
+#[derive(Debug, Default)]
+pub(super) struct RemotePortRequests {
+    /// Requests sent by `OpenPort` messages, pre-connected or not.
+    connect: HashSet<u32>,
+    /// Pre-connected requests sent by `PortData` messages.
+    pre_connect: HashSet<u32>,
+    /// Requests sent by `PortData` messages that are not pre-connected.
+    received: HashSet<u32>,
+}
+
+impl RemotePortRequests {
+    /// Whether a request for the remote port is outstanding.
+    fn contains(&self, remote_port: u32) -> bool {
+        self.connect.contains(&remote_port)
+            || self.pre_connect.contains(&remote_port)
+            || self.received.contains(&remote_port)
+    }
+
+    /// Adds a request sent by an `OpenPort` message.
+    ///
+    /// Returns false if a request for the remote port is already outstanding.
+    pub fn add_connect(&mut self, remote_port: u32) -> bool {
+        !self.contains(remote_port) && self.connect.insert(remote_port)
+    }
+
+    /// Adds a pre-connected request sent by a `PortData` message.
+    ///
+    /// Returns false if a request for the remote port is already outstanding.
+    pub fn add_pre_connect(&mut self, remote_port: u32) -> bool {
+        !self.contains(remote_port) && self.pre_connect.insert(remote_port)
+    }
+
+    /// Adds a request sent by a `PortData` message that is not pre-connected.
+    ///
+    /// Returns false if a request for the remote port is already outstanding.
+    pub fn add_received(&mut self, remote_port: u32) -> bool {
+        !self.contains(remote_port) && self.received.insert(remote_port)
+    }
+
+    /// Removes the outstanding request for the remote port.
+    ///
+    /// Returns false if no request for the remote port is outstanding.
+    pub fn remove(&mut self, remote_port: u32) -> bool {
+        self.connect.remove(&remote_port)
+            || self.pre_connect.remove(&remote_port)
+            || self.received.remove(&remote_port)
+    }
+
+    /// Number of outstanding requests for which the remote endpoint holds a
+    /// connection request credit.
+    ///
+    /// This is limited by the connect queue length.
+    pub fn credited(&self) -> usize {
+        self.connect.len() + self.pre_connect.len()
+    }
+
+    /// Whether no requests are outstanding.
+    pub fn is_empty(&self) -> bool {
+        self.connect.is_empty() && self.pre_connect.is_empty() && self.received.is_empty()
+    }
+}

@@ -232,6 +232,16 @@ pub const MSG_RECEIVE_FINISH_FLAG_PORT_LOCAL: u8 = 0b0000_0001;
 /// Port data, limited by the maximum chunk size, may be append to a message.
 pub const MAX_MSG_LENGTH: usize = 16;
 
+/// Maximum number of items of a [`MultiplexMsg::PortData`] message, so that the message
+/// does not exceed the maximum frame length `MAX_MSG_LENGTH + chunk_size` of the receiver.
+///
+/// The bound holds for both the varint and fixed-width integer encoding.
+pub fn max_port_data_items(chunk_size: usize) -> usize {
+    const HEADER_MAX_LENGTH: usize = 1 + 5 + 1;
+    const DATA_ITEM_MAX_LENGTH: usize = 5 + 5 + 1;
+    (chunk_size + MAX_MSG_LENGTH - HEADER_MAX_LENGTH) / DATA_ITEM_MAX_LENGTH
+}
+
 impl MultiplexMsg {
     pub(crate) fn write(&self, mut writer: impl io::Write, varint: bool) -> Result<(), io::Error> {
         match self {

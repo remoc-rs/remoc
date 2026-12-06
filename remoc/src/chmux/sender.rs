@@ -23,6 +23,7 @@ use super::{
     AnyStorage, Connect, ConnectError, ConnectReq, PortAllocator,
     client::{ConnectRsp, PreConnectState},
     credit::{AssignedCredits, CreditPool, MixedAssignedCredits, MixedCreditUser},
+    msg::max_port_data_items,
     mux::PortEvt,
     port_allocator::{PortsExhausted, SidePort},
 };
@@ -581,7 +582,9 @@ impl Sender {
                     .await?;
             }
 
-            let max_ports = self.chunk_size.min(credits.available() as usize) / size_of::<u32>();
+            // Each port costs four credits and the encoded message must fit into a frame.
+            let max_ports = (self.chunk_size.min(credits.available() as usize) / size_of::<u32>())
+                .min(max_port_data_items(self.chunk_size));
             let next =
                 if ports_response.len() > max_ports { ports_response.split_off(max_ports) } else { Vec::new() };
 

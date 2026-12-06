@@ -1091,7 +1091,7 @@ dependencies = [
 
 [[package]]
 name = "remoc"
-version = "0.20.9"
+version = "0.20.10"
 dependencies = [
  "byteorder",
  "bytes",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "remoc_macro"
-version = "0.20.9"
+version = "0.20.10"
 dependencies = [
  "proc-macro2",
  "quote",

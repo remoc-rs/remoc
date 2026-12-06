@@ -4,6 +4,12 @@ All notable changes to Remoc will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.20.10 - 2026-12-06
+### Fixed
+- chmux: fix protocol error due to referencing an already freed port when returning credits
+- chmux: fix protocol error due to counting non-pre-connected ports towards connect queue limit
+- chmux: fix protocol error due to oversized PortData message
+
 ## 0.20.9 - 2026-12-05
 ### Added
 - tracing: support for OpenTelemetry 0.33 (with `tracing-opentelemetry` 0.34)

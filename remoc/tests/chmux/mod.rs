@@ -16,7 +16,7 @@ mod tcp;
 mod unix;
 
 use futures::{StreamExt, future::try_join};
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use crate::loop_transport;
 use remoc::chmux::{self, Client, Listener};
@@ -24,6 +24,14 @@ use remoc::chmux::{self, Client, Listener};
 /// Configuration used by the tests in this module.
 pub fn cfg() -> chmux::Cfg {
     chmux::Cfg { connection_timeout: Some(Duration::from_secs(1)), connect_queue: 2, ..Default::default() }
+}
+
+/// Panics because `what` failed, reporting how the multiplexer task terminated.
+pub async fn panic_with_mux_result<T: fmt::Debug>(what: impl fmt::Display, mux: wokio::task::JoinHandle<T>) -> ! {
+    match wokio::time::timeout(Duration::from_secs(5), mux).await {
+        Ok(res) => panic!("{what}; multiplexer terminated: {res:?}"),
+        Err(_) => panic!("{what}; multiplexer is still running"),
+    }
 }
 
 /// Connects two multiplexers over an in-memory transport and runs them.

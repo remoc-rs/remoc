@@ -1,13 +1,12 @@
 //! Messages must fit into the maximum frame length of the receiving endpoint.
 
 use futures::{StreamExt, future::try_join};
-use std::{io, time::Duration};
-use wokio::time::{sleep, timeout};
+use std::io;
 
 #[cfg(all(target_family = "wasm", feature = "js"))]
 use wasm_bindgen_test::wasm_bindgen_test;
 
-use super::cfg;
+use super::{cfg, panic_with_mux_result};
 use remoc::chmux;
 
 /// A `PortData` message carrying as many ports as the chunk size permits must not
@@ -45,16 +44,17 @@ async fn port_data_fits_into_frame() {
     let (a_port, b_port) =
         tokio::join!(a_client.connect_port(), async { b_server.accept().await.unwrap().unwrap() });
     let (mut a_tx, _a_rx) = a_port.unwrap();
-    let (_b_tx, _b_rx) = b_port;
+    let (_b_tx, mut b_port_rx) = b_port;
 
     // Send the ports the chunk size permits in one message, each with an id.
     let count = cfg.chunk_size as usize / 4;
     let reqs = (0..count).map(|_| a_tx.connect_req().unwrap().with_id(1_000_000)).collect();
     let _connects = a_tx.connect(reqs).await.unwrap();
-    sleep(Duration::from_millis(500)).await;
 
-    if b_mux.is_finished() {
-        let res = timeout(Duration::from_secs(1), b_mux).await.unwrap().unwrap();
-        panic!("remote multiplexer terminated: {res:?}");
+    // The remote endpoint must receive all port requests.
+    b_port_rx.set_max_ports(count);
+    match b_port_rx.recv_any().await {
+        Ok(Some(chmux::Received::Requests(reqs))) => assert_eq!(reqs.len(), count),
+        other => panic_with_mux_result(format!("receiving port requests failed: {other:?}"), b_mux).await,
     }
 }

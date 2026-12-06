@@ -1,13 +1,11 @@
 //! Limit on outstanding connection requests.
 
 use futures::{StreamExt, future::try_join};
-use std::time::Duration;
-use wokio::time::{sleep, timeout};
 
 #[cfg(all(target_family = "wasm", feature = "js"))]
 use wasm_bindgen_test::wasm_bindgen_test;
 
-use super::cfg;
+use super::{cfg, panic_with_mux_result};
 use crate::loop_transport;
 use remoc::chmux;
 
@@ -32,22 +30,30 @@ async fn port_data_requests_do_not_exhaust_connect_queue() {
     let (a_port, b_port) =
         tokio::join!(a_client.connect_port(), async { b_server.accept().await.unwrap().unwrap() });
     let (mut a_tx, _a_rx) = a_port.unwrap();
-    let (_b_tx, _b_rx) = b_port;
+    let (_b_tx, mut b_port_rx) = b_port;
 
     // Send as many port requests over the port as the connect queue holds, without
-    // pre-connecting them. The remote endpoint does not receive them yet.
+    // pre-connecting them.
     let queue = usize::from(cfg().connect_queue);
     let reqs = (0..queue).map(|_| a_tx.connect_req().unwrap()).collect();
     let _connects = a_tx.connect(reqs).await.unwrap();
 
-    // A connection request within the credit limit of the requester.
-    let mut connect = a_client.connect(a_client.connect_req().unwrap());
-    connect.sent().await;
-    sleep(Duration::from_millis(500)).await;
+    // Receive them at the remote endpoint, but neither accept nor reject them,
+    // so that they stay outstanding.
+    let _reqs = match b_port_rx.recv_any().await {
+        Ok(Some(chmux::Received::Requests(reqs))) => {
+            assert_eq!(reqs.len(), queue);
+            reqs
+        }
+        other => panic_with_mux_result(format!("receiving port requests failed: {other:?}"), b_mux).await,
+    };
 
-    // The remote multiplexer must still be running.
-    if b_mux.is_finished() {
-        let res = timeout(Duration::from_secs(1), b_mux).await.unwrap().unwrap();
-        panic!("remote multiplexer terminated: {res:?}");
+    // A connection request within the credit limit of the requester must reach
+    // the remote listener.
+    let connect = a_client.connect(a_client.connect_req().unwrap());
+    match b_server.accept().await {
+        Ok(Some(_)) => (),
+        other => panic_with_mux_result(format!("accepting connection request failed: {other:?}"), b_mux).await,
     }
+    connect.await.unwrap();
 }

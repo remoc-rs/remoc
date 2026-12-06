@@ -33,7 +33,7 @@ use super::{
     client::{Client, ClientReq, ConnectRsp, PreConnectState},
     credit::{
         CreditPool, CreditProvider, CreditUser, GlobalCreditMonitor, MixedCreditUser, PortCreditMonitor,
-        UsedGlobalCredit, credit_send_pair, port_credit_monitor,
+        ReceiverAlive, UsedGlobalCredit, credit_send_pair, port_credit_monitor,
     },
     listener::{Listener, PreConnected, RemoteConnectMsg, Request},
     msg::{DataCredits, ExchangedCfg, GlobalCredits, MultiplexMsg, PortDataItem},
@@ -198,13 +198,17 @@ pub(super) enum PortEvt {
     ReceivedReport {
         /// Remote port that will receive the report.
         remote_port: SidePort,
+        /// The report is only sent while the receiver is alive.
+        alive: ReceiverAlive,
     },
-    /// Change whehter global credit usage is allowed.
+    /// Change whether global credit usage is allowed.
     ChangeGlobalCreditUsage {
         /// Remote port.
         remote_port: SidePort,
         /// Whether global credit usage is allowed.
         allow: bool,
+        /// The change is only sent while the receiver is alive.
+        alive: ReceiverAlive,
     },
     /// Return port-specific flow control credits.
     ReturnCredits {
@@ -212,6 +216,8 @@ pub(super) enum PortEvt {
         remote_port: SidePort,
         /// Number of credits in bytes.
         credits: u32,
+        /// The credits are only returned while the receiver is alive.
+        alive: ReceiverAlive,
     },
     /// Sender has been dropped.
     SenderDropped {
@@ -698,6 +704,7 @@ where
         if free {
             tracing::trace!(%local_port, "freed port");
             self.ports.remove(&local_port);
+            self.outstanding_inhibit_global_credit_usage_ports.remove(&local_port);
         }
     }
 
@@ -869,8 +876,13 @@ where
                 loop {
                     // Send inhibit global credit usage request for ports that requested it.
                     while let Some(port) = self.outstanding_inhibit_global_credit_usage_ports.pop_first() {
-                        if let Some(PortState::Connected { remote_port, receiver_credit_monitor, .. }) =
-                            self.ports.get(&port)
+                        // No messages about received data may follow ReceiveFinish.
+                        if let Some(PortState::Connected {
+                            remote_port,
+                            receiver_credit_monitor,
+                            receiver_dropped: false,
+                            ..
+                        }) = self.ports.get(&port)
                             && receiver_credit_monitor.inhibiting_global_credit_usage(true)
                         {
                             return Some((
@@ -878,6 +890,7 @@ where
                                 GlobalEvt::Port(PortEvt::ChangeGlobalCreditUsage {
                                     remote_port: *remote_port,
                                     allow: false,
+                                    alive: receiver_credit_monitor.receiver_alive(),
                                 }),
                             ));
                         }
@@ -1152,23 +1165,29 @@ where
             }
 
             // Report that messages have been processed.
-            GlobalEvt::Port(PortEvt::ReceivedReport { remote_port }) => {
-                send_msg(permit, MultiplexMsg::ReceivedReport { port: remote_port });
+            GlobalEvt::Port(PortEvt::ReceivedReport { remote_port, alive }) => {
+                if alive.is_alive() {
+                    send_msg(permit, MultiplexMsg::ReceivedReport { port: remote_port });
+                }
             }
 
             // Return port credits to remote endpoint.
-            GlobalEvt::Port(PortEvt::ReturnCredits { remote_port, credits }) => {
-                send_msg(permit, MultiplexMsg::PortCredits { port: remote_port, credits });
+            GlobalEvt::Port(PortEvt::ReturnCredits { remote_port, credits, alive }) => {
+                if alive.is_alive() {
+                    send_msg(permit, MultiplexMsg::PortCredits { port: remote_port, credits });
+                }
             }
 
             // Tell remote endpoint to start or stop using global credits on a port.
-            GlobalEvt::Port(PortEvt::ChangeGlobalCreditUsage { remote_port, allow }) => {
-                let msg = if allow {
-                    MultiplexMsg::AllowGlobalCreditUsageByPort { port: remote_port }
-                } else {
-                    MultiplexMsg::InhibitGlobalCreditUsageByPort { port: remote_port }
-                };
-                send_msg(permit, msg);
+            GlobalEvt::Port(PortEvt::ChangeGlobalCreditUsage { remote_port, allow, alive }) => {
+                if alive.is_alive() {
+                    let msg = if allow {
+                        MultiplexMsg::AllowGlobalCreditUsageByPort { port: remote_port }
+                    } else {
+                        MultiplexMsg::InhibitGlobalCreditUsageByPort { port: remote_port }
+                    };
+                    send_msg(permit, msg);
+                }
             }
 
             // Local port sender has been dropped.

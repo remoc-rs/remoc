@@ -793,6 +793,8 @@ impl Receiver {
 
 impl Drop for Receiver {
     fn drop(&mut self) {
+        self.channel_credits.mark_receiver_dropped();
+
         let tx = self.tx.clone();
         let local_port = self.local_port;
         self.handle.spawn(async move {

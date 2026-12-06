@@ -429,6 +429,8 @@ struct PortCreditMonitorInner {
     global_allowed: AtomicBool,
     /// Whether global credit usage is active, inhibition is pending or in effect.
     global_credit_usage: AtomicU8,
+    /// Whether the receiver of the port has been dropped.
+    receiver_dropped: AtomicBool,
 }
 
 impl PortCreditMonitorInner {
@@ -437,11 +439,29 @@ impl PortCreditMonitorInner {
     const GLOBAL_CREDIT_USAGE_INHIBITED: u8 = 2;
 }
 
+/// Whether the receiver of a port is still alive.
+#[derive(Debug, Clone)]
+pub(crate) struct ReceiverAlive(Weak<PortCreditMonitorInner>);
+
+impl ReceiverAlive {
+    /// Whether the receiver is alive.
+    ///
+    /// If true, no `ReceiveFinish` message has been sent.
+    pub fn is_alive(&self) -> bool {
+        self.0.upgrade().is_some_and(|monitor| !monitor.receiver_dropped.load(Ordering::Relaxed))
+    }
+}
+
 /// Monitors port-specific credits.
 #[derive(Debug)]
 pub(crate) struct PortCreditMonitor(Arc<PortCreditMonitorInner>);
 
 impl PortCreditMonitor {
+    /// Whether the receiver of the port is alive.
+    pub fn receiver_alive(&self) -> ReceiverAlive {
+        ReceiverAlive(Arc::downgrade(&self.0))
+    }
+
     /// Use port-specific credits.
     pub fn use_credits<SinkError, StreamError>(
         &self, port_credits: u32, global_credits: u32,
@@ -500,6 +520,8 @@ impl PortCreditMonitor {
 }
 
 /// Queues port credits for return to the sending side.
+///
+/// Owned by the receiver of the port.
 pub(super) struct PortCreditReturner {
     monitor: Weak<PortCreditMonitorInner>,
     to_return: u32,
@@ -509,6 +531,18 @@ pub(super) struct PortCreditReturner {
 impl PortCreditReturner {
     /// Return quotient.
     const RETURN_QUOT: u32 = 4;
+
+    /// Marks the receiver of the port as dropped.
+    pub fn mark_receiver_dropped(&self) {
+        if let Some(monitor) = self.monitor.upgrade() {
+            monitor.receiver_dropped.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether the receiver of the port is alive.
+    fn alive(&self) -> ReceiverAlive {
+        ReceiverAlive(self.monitor.clone())
+    }
 
     /// Ensures the credit returner is ready.
     ///
@@ -550,7 +584,10 @@ impl PortCreditReturner {
 
         self.to_return += credit.port;
         if self.to_return >= return_threshold {
-            self.queue_port_evt(tx, PortEvt::ReturnCredits { remote_port, credits: self.to_return });
+            self.queue_port_evt(
+                tx,
+                PortEvt::ReturnCredits { remote_port, credits: self.to_return, alive: self.alive() },
+            );
             self.to_return = 0;
         }
 
@@ -563,7 +600,10 @@ impl PortCreditReturner {
                 PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_ACTIVE => (),
                 PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITING => (),
                 PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITED => {
-                    self.queue_port_evt(tx, PortEvt::ChangeGlobalCreditUsage { remote_port, allow: true });
+                    self.queue_port_evt(
+                        tx,
+                        PortEvt::ChangeGlobalCreditUsage { remote_port, allow: true, alive: self.alive() },
+                    );
                 }
                 _ => unreachable!("invalid global_credit_usage state"),
             }
@@ -600,14 +640,20 @@ impl PortCreditReturner {
                     .swap(PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_ACTIVE, Ordering::Relaxed)
                     == PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITED
             {
-                self.queue_port_evt(tx, PortEvt::ChangeGlobalCreditUsage { remote_port, allow: true });
+                self.queue_port_evt(
+                    tx,
+                    PortEvt::ChangeGlobalCreditUsage { remote_port, allow: true, alive: self.alive() },
+                );
             }
         } else if monitor
             .global_credit_usage
             .swap(PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITED, Ordering::Relaxed)
             != PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITED
         {
-            self.queue_port_evt(tx, PortEvt::ChangeGlobalCreditUsage { remote_port, allow: false });
+            self.queue_port_evt(
+                tx,
+                PortEvt::ChangeGlobalCreditUsage { remote_port, allow: false, alive: self.alive() },
+            );
         }
     }
 
@@ -616,7 +662,7 @@ impl PortCreditReturner {
     /// [Self::ready] must have been called before this function is called.
     pub fn start_report_processed(&mut self, remote_port: SidePort, tx: &mpsc::Sender<PortEvt>) {
         assert!(self.tasks.is_empty(), "report_received called without ready");
-        self.queue_port_evt(tx, PortEvt::ReceivedReport { remote_port });
+        self.queue_port_evt(tx, PortEvt::ReceivedReport { remote_port, alive: self.alive() });
     }
 }
 
@@ -631,6 +677,7 @@ pub(crate) fn port_credit_monitor(limit: u32, throttle: u32) -> (PortCreditMonit
         global_used: 0.into(),
         global_allowed: true.into(),
         global_credit_usage: PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_ACTIVE.into(),
+        receiver_dropped: false.into(),
     });
     let returner = PortCreditReturner { monitor: Arc::downgrade(&inner), to_return: 0, tasks: VecDeque::new() };
     let monitor = PortCreditMonitor(inner);

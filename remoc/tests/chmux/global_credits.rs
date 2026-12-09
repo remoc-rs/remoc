@@ -69,3 +69,47 @@ async fn forbidding_global_credits_limits_in_flight_data() {
          but got {forbidden} kB versus {allowed} kB"
     );
 }
+
+/// Transfers data over endpoints whose shared receive buffer has the given sizer.
+async fn transfer_with_sizer(sizer: Box<dyn chmux::BufferSizer>) {
+    loop_transport!(0, a_tx, a_rx, b_tx, b_rx);
+    let cfg = chmux::Cfg { shared_receive_buffer: sizer, ..cfg() };
+    let ((a_mux, a_client, _), (b_mux, _, mut b_server)) =
+        try_join(chmux::ChMux::new(cfg.clone(), a_tx, a_rx), chmux::ChMux::new(cfg, b_tx, b_rx)).await.unwrap();
+    let a_run = wokio::spawn(async move { a_mux.run().await });
+    let b_run = wokio::spawn(async move { b_mux.run().await });
+
+    let server = wokio::spawn(async move {
+        let (_tx, mut rx) = b_server.accept().await.unwrap().unwrap();
+        let mut received = 0;
+        while let Some(data) = rx.recv().await.unwrap() {
+            assert_eq!(Vec::from(data).len(), 1024);
+            received += 1;
+        }
+        received
+    });
+
+    let (mut tx, rx) = a_client.connect_port().await.unwrap();
+    for _ in 0..100 {
+        tx.send(vec![1u8; 1024].into()).await.unwrap();
+    }
+    drop(tx);
+    drop(rx);
+
+    assert_eq!(timeout(Duration::from_secs(10), server).await.unwrap().unwrap(), 100);
+    drop(a_client);
+    timeout(Duration::from_secs(10), a_run).await.unwrap().unwrap().unwrap();
+    timeout(Duration::from_secs(10), b_run).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn zero_global_credits() {
+    crate::init();
+    transfer_with_sizer(chmux::FixedBuffer::new(0)).await;
+}
+
+#[tokio::test]
+async fn dynamic_buffer_from_zero() {
+    crate::init();
+    transfer_with_sizer(DynamicBuffer::new(0, 512 * 1024)).await;
+}

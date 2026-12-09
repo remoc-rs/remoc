@@ -735,7 +735,7 @@ impl GlobalCreditMonitor {
             total: initial.size.into(),
             used: 0.into(),
             to_return: 0.into(),
-            return_threshold: initial.return_threshold.into(),
+            return_threshold: initial.return_threshold.clamp(1, initial.size.max(1)).into(),
             seq: 0.into(),
             return_notify: Notify::new(),
         })
@@ -839,18 +839,14 @@ impl GlobalCreditMonitor {
         }
 
         // Update return threshold.
-        assert!(0 < target.return_threshold && target.return_threshold <= target.size);
-        self.return_threshold.store(target.return_threshold, Ordering::Relaxed);
+        let return_threshold = target.return_threshold.clamp(1, target.size.max(1));
+        self.return_threshold.store(return_threshold, Ordering::Relaxed);
 
         // Send credits to remote endpoint if required.
         let returning = self
             .to_return
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |to_return| {
-                if total_changed || target.force_return || to_return >= target.return_threshold {
-                    Some(0)
-                } else {
-                    None
-                }
+                if total_changed || target.force_return || to_return >= return_threshold { Some(0) } else { None }
             })
             .unwrap_or(0);
 

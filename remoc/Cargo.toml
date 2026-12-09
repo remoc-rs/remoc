@@ -85,6 +85,9 @@ default-codec-message-pack = ["codec-message-pack"]
 codec-postcard = ["postcard"]
 default-codec-postcard = ["codec-postcard"]
 
+# XML format.
+codec-xml = ["serde-xml-rs"]
+
 # Enables all additional codecs.
 full-codecs = [
     "codec-bincode",
@@ -92,6 +95,7 @@ full-codecs = [
     "codec-json",
     "codec-message-pack",
     "codec-postcard",
+    "codec-xml",
 ]
 
 # Silences the deprecation warning of the `default-codec-*` features.
@@ -128,6 +132,7 @@ bincode = { version = "2.0", default-features = false, features = ["std", "serde
 ciborium = { version = "0.2", optional = true }
 rmp-serde = { version = "1.0", optional = true }
 postcard = { version = "1.0", features = ["use-std"], optional = true }
+serde-xml-rs = { version = "0.8", optional = true }
 
 # Web support
 getrandom = { version = "0.4", features = ["wasm_js"], optional = true }

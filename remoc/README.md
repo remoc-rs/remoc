@@ -335,6 +335,7 @@ The following features enable additional data formats (codecs) for transmission:
   * `codec-json` provides the JSON format
   * `codec-message-pack` provides the MessagePack format
   * `codec-postcard` provides the Postcard format
+  * `codec-xml` provides the XML format
 
 The feature `full-codecs` enables all additional data formats.
 

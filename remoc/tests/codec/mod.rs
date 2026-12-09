@@ -143,3 +143,38 @@ fn message_pack() {
 fn postcard() {
     roundtrip::<TestStruct, codec::Postcard>()
 }
+
+/// XML encodes map keys as element names, so keys must be strings.
+#[cfg(feature = "codec-xml")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestStructXml {
+    simple: String,
+    btree: BTreeMap<String, String>,
+    hash: HashMap<String, u8>,
+    enu: Vec<TestEnum>,
+}
+
+#[cfg(feature = "codec-xml")]
+impl Default for TestStructXml {
+    fn default() -> Self {
+        let mut data = Self {
+            simple: "test_string".to_string(),
+            btree: BTreeMap::new(),
+            hash: HashMap::new(),
+            enu: vec![TestEnum::One(11), TestEnum::Two { field1: "value1".to_string(), field2: 2 }],
+        };
+        data.btree.insert("first".to_string(), "first value".to_string());
+        data.btree.insert("second".to_string(), "second value".to_string());
+        data.hash.insert("one".to_string(), 10);
+        data.hash.insert("two".to_string(), 20);
+        data.hash.insert("three".to_string(), 30);
+        data
+    }
+}
+
+#[cfg(feature = "codec-xml")]
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+fn xml() {
+    roundtrip::<TestStructXml, codec::Xml>()
+}

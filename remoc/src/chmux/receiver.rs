@@ -602,11 +602,13 @@ impl Receiver {
                     // Either aborted transmission or port data to ignore.
                     Some(PortReceiveMsg::PortRequests(req)) => {
                         self.channel_credits.start_return(req.credit, self.remote_port, &self.high_priority_tx);
-                        if let Receiving::Chunks { .. } = &self.receiving {
-                            self.receiving = match (req.first, req.last) {
-                                (true, false) => Receiving::Requests(req.requests),
-                                (true, true) => Receiving::RequestsCompleted(req.requests),
-                                (false, _) => Receiving::Nothing,
+                        if let Receiving::Chunks { .. } = &self.receiving
+                            && req.first
+                        {
+                            self.receiving = if req.last {
+                                Receiving::RequestsCompleted(req.requests)
+                            } else {
+                                Receiving::Requests(req.requests)
                             };
                             return Err(RecvChunkError::Cancelled);
                         }
@@ -694,29 +696,34 @@ impl Receiver {
                         self.receiving = Receiving::Data(DataBuf::new());
                     }
 
-                    if let Receiving::Data(mut data_buf) = mem::take(&mut self.receiving) {
-                        // Try to add data to buffer.
-                        match data_buf.try_push(data.buf, self.max_data_size) {
-                            // Data fits into buffer.
-                            Ok(()) => {
-                                if data.last {
-                                    return Ok(Some(Received::Data(data_buf)));
-                                } else {
-                                    self.receiving = Receiving::Data(data_buf);
+                    match mem::take(&mut self.receiving) {
+                        Receiving::Data(mut data_buf) => {
+                            // Try to add data to buffer.
+                            match data_buf.try_push(data.buf, self.max_data_size) {
+                                // Data fits into buffer.
+                                Ok(()) => {
+                                    if data.last {
+                                        return Ok(Some(Received::Data(data_buf)));
+                                    } else {
+                                        self.receiving = Receiving::Data(data_buf);
+                                    }
+                                }
+
+                                // Maximum message size has been reached.
+                                Err(buf) => {
+                                    data_buf.bufs.push_back(buf);
+                                    self.receiving = Receiving::Chunks {
+                                        chunks: data_buf.bufs,
+                                        completed: data.last,
+                                        announced: true,
+                                    };
+                                    return Ok(Some(Received::Chunks));
                                 }
                             }
-
-                            // Maximum message size has been reached.
-                            Err(buf) => {
-                                data_buf.bufs.push_back(buf);
-                                self.receiving = Receiving::Chunks {
-                                    chunks: data_buf.bufs,
-                                    completed: data.last,
-                                    announced: true,
-                                };
-                                return Ok(Some(Received::Chunks));
-                            }
                         }
+
+                        // Ignore data that does not continue the message in progress.
+                        other => self.receiving = other,
                     }
                 }
 
@@ -728,19 +735,24 @@ impl Receiver {
                         self.receiving = Receiving::Requests(Vec::new());
                     }
 
-                    if let Receiving::Requests(mut requests) = mem::take(&mut self.receiving) {
-                        requests.extend(req.requests);
+                    match mem::take(&mut self.receiving) {
+                        Receiving::Requests(mut requests) => {
+                            requests.extend(req.requests);
 
-                        if requests.len() > self.max_ports {
-                            self.receiving = Receiving::Nothing;
-                            return Err(RecvError::ExceedsMaxPortCount(self.max_ports));
+                            if requests.len() > self.max_ports {
+                                self.receiving = Receiving::Nothing;
+                                return Err(RecvError::ExceedsMaxPortCount(self.max_ports));
+                            }
+
+                            if req.last {
+                                return Ok(Some(Received::Requests(requests)));
+                            } else {
+                                self.receiving = Receiving::Requests(requests);
+                            }
                         }
 
-                        if req.last {
-                            return Ok(Some(Received::Requests(requests)));
-                        } else {
-                            self.receiving = Receiving::Requests(requests);
-                        }
+                        // Ignore port requests that do not continue the message in progress.
+                        other => self.receiving = other,
                     }
                 }
 

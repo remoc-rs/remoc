@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - chmux: fix panic caused by zero sized shared receive buffer
 - chmux: reject port requests of an unfinished message when remote sender is dropped
 - chmux: deliver port requests that cancel a chunked reception instead of rejecting them
+- chmux: ignore a received chunk that does not continue the message in progress
 
 ## 0.20.10 - 2026-12-06
 ### Fixed

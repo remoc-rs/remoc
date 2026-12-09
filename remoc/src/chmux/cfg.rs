@@ -114,6 +114,15 @@ pub struct Cfg {
     /// needs to switch between fixed and variable length encoding after the initial
     /// handshake.
     pub io_frame_len_varint: Option<Arc<AtomicBool>>,
+    /// Ask the remote endpoint to acknowledge our part of the initial handshake.
+    ///
+    /// Enable this when the transport may still contain messages of a previous connection,
+    /// for example when reconnecting over a transport that is reused after a connection
+    /// failed. Transports that never contain messages of a previous connection, such as
+    /// a new TCP connection, do not need it.
+    ///
+    /// By default this is disabled.
+    pub acknowledged_handshake: bool,
     /// Maximum number of open ports.
     ///
     /// Together with the buffer sizes this bounds the memory the remote endpoint can make
@@ -265,6 +274,7 @@ impl Default for Cfg {
             connection_timeout: Some(Duration::from_secs(150)),
             flush_interval: None,
             io_frame_len_varint: None,
+            acknowledged_handshake: false,
             io_buffer_size: 65_536,
             max_ports: 8192,
             ports_exhausted: OnPortsExhausted::Timeout(Duration::from_secs(60)),

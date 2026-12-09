@@ -29,6 +29,11 @@ pub enum MultiplexMsg {
         /// Configuration of side that sends the message.
         cfg: ExchangedCfg,
     },
+    /// Acknowledges a received Hello message carrying the given nonce.
+    HelloAck {
+        /// Nonce of the acknowledged Hello message.
+        nonce: u64,
+    },
     /// Ping to keep connection alive when there is no data to send.
     Ping,
     /// Open connection on specified client port and assign a server port.
@@ -191,6 +196,7 @@ pub const MSG_RECEIVED_REPORT: u8 = 21;
 pub const MSG_LOCAL_PORT_CREDITS: u8 = 22;
 pub const MSG_INHIBIT_GLOBAL_CREDIT_USAGE_BY_LOCAL_PORT: u8 = 23;
 pub const MSG_ALLOW_GLOBAL_CREDIT_USAGE_BY_LOCAL_PORT: u8 = 24;
+pub const MSG_HELLO_ACK: u8 = 25;
 
 pub const MSG_OPEN_PORT_FLAG_WAIT: u8 = 0b0000_0001;
 pub const MSG_OPEN_PORT_FLAG_ID: u8 = 0b0000_0010;
@@ -253,6 +259,10 @@ impl MultiplexMsg {
                 writer.write_all(MAGIC)?;
                 writer.write_u8(*version)?;
                 cfg.write(&mut writer)?;
+            }
+            MultiplexMsg::HelloAck { nonce } => {
+                writer.write_u8(MSG_HELLO_ACK)?;
+                writer.write_u64::<LE>(*nonce)?;
             }
             MultiplexMsg::Ping => {
                 writer.write_u8(MSG_PING)?;
@@ -461,6 +471,7 @@ impl MultiplexMsg {
                 let version = reader.read_u8()?;
                 Self::Hello { version, cfg: ExchangedCfg::read(&mut reader, version)? }
             }
+            MSG_HELLO_ACK => Self::HelloAck { nonce: reader.read_u64::<LE>()? },
             MSG_PING => Self::Ping,
             MSG_OPEN_PORT => {
                 let client_port = reader.read_v32(varint)?;
@@ -685,6 +696,9 @@ pub struct ExchangedCfg {
     pub port_id: bool,
     /// Whether the announced global credits are to be used.
     pub global_credits_enabled: bool,
+    /// Nonce of the acknowledged handshake, or 0 if the sender does not ask for an
+    /// acknowledgement of its Hello message.
+    pub nonce: u64,
 }
 
 impl ExchangedCfg {
@@ -710,6 +724,7 @@ impl ExchangedCfg {
             postbag_allow_skip: caps.postbag_allow_skip,
             port_id: caps.port_id,
             global_credits_enabled: caps.global_credits,
+            nonce: 0,
         }
     }
 
@@ -736,6 +751,7 @@ impl ExchangedCfg {
 
         writer.write_u8(self.port_id.into())?;
         writer.write_u8(self.global_credits_enabled.into())?;
+        writer.write_u64::<LE>(self.nonce)?;
 
         Ok(())
     }
@@ -772,6 +788,7 @@ impl ExchangedCfg {
             postbag_allow_skip: false,
             port_id: version == 3,
             global_credits_enabled: true,
+            nonce: 0,
         };
 
         let Ok(global_credits) = reader.read_u32::<LE>() else { return Ok(this) };
@@ -811,6 +828,9 @@ impl ExchangedCfg {
         if !this.global_credits_enabled {
             this.global_credits = None;
         }
+
+        let Ok(nonce) = reader.read_u64::<LE>() else { return Ok(this) };
+        this.nonce = nonce;
 
         Ok(this)
     }

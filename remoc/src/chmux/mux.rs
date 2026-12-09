@@ -392,7 +392,12 @@ where
 
         // Say hello to remote endpoint and exchange configurations.
         let exchanged_cfg = ExchangedCfg::new(&cfg, initial_global_credits);
-        let fut = Self::exchange_hello(exchanged_cfg, &mut transport_sink, &mut transport_stream);
+        let fut = Self::exchange_hello(
+            exchanged_cfg,
+            cfg.acknowledged_handshake,
+            &mut transport_sink,
+            &mut transport_stream,
+        );
         let (remote_protocol_version, remote_cfg) = match cfg.connection_timeout {
             Some(dur) => timeout(dur, fut).await.map_err(|_| ChMuxError::Timeout)??,
             None => fut.await?,
@@ -530,9 +535,27 @@ where
     /// Exchange Hello message with remote endpoint.
     #[tracing::instrument(level = "trace", skip_all)]
     async fn exchange_hello(
-        exchanged_cfg: ExchangedCfg, sink: &mut TransportSink, stream: &mut TransportStream,
+        mut exchanged_cfg: ExchangedCfg, acknowledged: bool, sink: &mut TransportSink,
+        stream: &mut TransportStream,
     ) -> Result<(u8, ExchangedCfg), ChMuxError<TransportSinkError, TransportStreamError>> {
-        // Say hello to remote endpoint and send our configuration.
+        // Nonce of this connection attempt; zero means no acknowledgement is requested.
+        let nonce = if acknowledged {
+            loop {
+                let nonce = uuid::Uuid::new_v4().as_u64_pair().0;
+                if nonce != 0 {
+                    break nonce;
+                }
+            }
+        } else {
+            0
+        };
+        exchanged_cfg.nonce = nonce;
+
+        // Acknowledgements to send.
+        let (ack_tx, mut ack_rx) = mpsc::channel::<u64>(1);
+
+        // Say hello to remote endpoint and send our configuration, then acknowledge
+        // the received Hello messages.
         let send_task = async {
             Self::feed_msg(TransportMsg::new(MultiplexMsg::Reset), sink, false).await?;
             Self::flush(sink).await?;
@@ -543,19 +566,40 @@ where
             )
             .await?;
             Self::flush(sink).await?;
+
+            while let Some(remote_nonce) = ack_rx.recv().await {
+                Self::feed_msg(TransportMsg::new(MultiplexMsg::HelloAck { nonce: remote_nonce }), sink, false)
+                    .await?;
+                Self::flush(sink).await?;
+            }
             Ok(())
         };
 
         // Receive hello and configuration from remote endpoint.
-        let recv_task = async {
+        let recv_task = async move {
+            let mut candidate = None;
             loop {
                 match Self::recv_msg(stream, false).await {
                     Ok(TransportMsg { msg: MultiplexMsg::Hello { version, cfg }, .. }) => {
-                        break Ok((version, cfg));
+                        if cfg.nonce != 0 {
+                            let _ = ack_tx.send(cfg.nonce).await;
+                        }
+                        if nonce == 0 {
+                            break Ok((version, cfg));
+                        }
+                        candidate = Some((version, cfg));
+                    }
+                    Ok(TransportMsg { msg: MultiplexMsg::Reset, .. }) => candidate = None,
+                    Ok(TransportMsg { msg: MultiplexMsg::HelloAck { nonce: acked }, .. })
+                        if nonce != 0 && acked == nonce =>
+                    {
+                        if let Some(candidate) = candidate.take() {
+                            break Ok(candidate);
+                        }
                     }
                     Ok(_) => (),
                     Err(ChMuxError::Protocol(_)) => (),
-                    Err(err) => return Err(err),
+                    Err(err) => break Err(err),
                 }
             }
         };
@@ -1285,6 +1329,9 @@ where
                     "received Hello message for already established multiplexer connection",
                 ));
             }
+
+            // Acknowledgements of the handshake are ignored on an established connection.
+            MultiplexMsg::HelloAck { .. } => (),
 
             //  Nothing to do for ping message.
             MultiplexMsg::Ping => (),

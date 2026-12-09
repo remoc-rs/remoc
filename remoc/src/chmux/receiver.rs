@@ -529,8 +529,8 @@ impl Receiver {
 
     /// Receives chunks of data over the channel.
     ///
-    /// This should be called when [recv_any](Self::recv_any) returns [Received::Chunks]
-    /// to obtain the received data chunk by chunk.
+    /// Call this only after [recv_any](Self::recv_any) returned [Received::Chunks]
+    /// to obtain the received data chunk by chunk; otherwise received messages may be lost.
     /// [None] is returned after the last chunk of a message.
     ///
     /// This is unlimited in size.
@@ -538,6 +538,9 @@ impl Receiver {
     /// The chunked reception must either be finished, i.e. by calling this until it
     /// returns [None] or an error, or be abandoned by calling
     /// [discard_chunks](Self::discard_chunks).
+    ///
+    /// Port open requests that cancel a chunked reception are returned by the next call
+    /// of [recv_any](Self::recv_any).
     pub async fn recv_chunk(&mut self) -> Result<Option<Bytes>, RecvChunkError> {
         self.wait_pre_connect_done().await.map_err(|err| match err {
             RecvError::ChMux => RecvChunkError::ChMux,

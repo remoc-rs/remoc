@@ -614,8 +614,7 @@ impl Receiver {
                     // Port closure.
                     Some(PortReceiveMsg::Finished) => {
                         self.finished = true;
-                        if let Receiving::Chunks { .. } = &self.receiving {
-                            self.receiving = Receiving::Nothing;
+                        if let Receiving::Chunks { .. } = mem::take(&mut self.receiving) {
                             return Err(RecvChunkError::Cancelled);
                         } else if self.pre_connect_rejected().is_some() {
                             return Err(RecvChunkError::Cancelled);
@@ -737,6 +736,7 @@ impl Receiver {
                 // Port closure.
                 Some(PortReceiveMsg::Finished) => {
                     self.finished = true;
+                    self.receiving = Receiving::Nothing;
                     match self.pre_connect_rejected() {
                         Some(err) => return Err(err),
                         None => return Ok(None),

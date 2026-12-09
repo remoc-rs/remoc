@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - chmux: optional acknowledged handshake, enabled by `Cfg::acknowledged_handshake`
 ### Fixed
 - chmux: fix panic caused by zero sized shared receive buffer
+- chmux: reject port requests of an unfinished message when remote sender is dropped
 
 ## 0.20.10 - 2026-12-06
 ### Fixed

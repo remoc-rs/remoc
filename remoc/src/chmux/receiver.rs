@@ -337,6 +337,8 @@ enum Receiving {
         announced: bool,
     },
     Requests(Vec<Request>),
+    /// Port requests that cancelled a chunked reception.
+    RequestsCompleted(Vec<Request>),
 }
 
 /// Receives byte data over a channel.
@@ -601,7 +603,11 @@ impl Receiver {
                     Some(PortReceiveMsg::PortRequests(req)) => {
                         self.channel_credits.start_return(req.credit, self.remote_port, &self.high_priority_tx);
                         if let Receiving::Chunks { .. } = &self.receiving {
-                            self.receiving = Receiving::Nothing;
+                            self.receiving = match (req.first, req.last) {
+                                (true, false) => Receiving::Requests(req.requests),
+                                (true, true) => Receiving::RequestsCompleted(req.requests),
+                                (false, _) => Receiving::Nothing,
+                            };
                             return Err(RecvChunkError::Cancelled);
                         }
                     }
@@ -655,6 +661,16 @@ impl Receiver {
 
         if self.finished {
             return Ok(None);
+        }
+
+        // Port requests that cancelled a chunked reception.
+        if let Receiving::RequestsCompleted(requests) = &mut self.receiving {
+            let requests = mem::take(requests);
+            self.receiving = Receiving::Nothing;
+            if requests.len() > self.max_ports {
+                return Err(RecvError::ExceedsMaxPortCount(self.max_ports));
+            }
+            return Ok(Some(Received::Requests(requests)));
         }
 
         // Chunked reception is already in progress, so announce it again.

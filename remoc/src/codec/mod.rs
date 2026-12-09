@@ -563,6 +563,11 @@ mod postcard;
 #[cfg(feature = "codec-postcard")]
 pub use postcard::Postcard;
 
+#[cfg(feature = "codec-xml")]
+mod xml;
+#[cfg(feature = "codec-xml")]
+pub use xml::Xml;
+
 #[allow(unused_macros)]
 macro_rules! default_codec {
     ($codec:ident) => {

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## 0.20.11 -
 ### Added
 - chmux: optional acknowledged handshake, enabled by `Cfg::acknowledged_handshake`
+- codec: added the XML codec, enabled by the `codec-xml` crate feature
 ### Fixed
 - chmux: fix panic caused by zero sized shared receive buffer
 - chmux: reject port requests of an unfinished message when remote sender is dropped

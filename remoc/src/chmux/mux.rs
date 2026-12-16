@@ -1540,6 +1540,10 @@ where
                 };
                 let receiver_tx_data = receiver_tx_data.clone();
 
+                if ports.is_empty() {
+                    return Err(protocol_err(format!("received port data without ports on port {port}")));
+                }
+
                 let credit = match ports.len().checked_mul(size_of::<u32>()).and_then(|v| u32::try_from(v).ok()) {
                     Some(size) if size <= self.local_cfg.chunk_size => {
                         // Each port costs 4 credits plus the item credits.

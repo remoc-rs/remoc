@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - chmux: fix sending of empty port data messages in a loop
 - chmux: fix unbounded memory use due to requests for received reports
+- chmux: fix unbounded memory use due to empty port data messages
 - chmux: fix panic caused by zero sized shared receive buffer
 - chmux: reject port requests of an unfinished message when remote sender is dropped
 - chmux: deliver port requests that cancel a chunked reception instead of rejecting them

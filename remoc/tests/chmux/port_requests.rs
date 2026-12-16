@@ -1,6 +1,8 @@
 //! Port requests sent over a port in a group spanning several messages.
 
-use std::time::Duration;
+use bytes::Bytes;
+use futures::{SinkExt, StreamExt, future::try_join};
+use std::{io, time::Duration};
 use wokio::time::{sleep, timeout};
 
 #[cfg(all(target_family = "wasm", feature = "js"))]
@@ -109,4 +111,67 @@ async fn requests_cancelling_chunks_are_delivered() {
         other => panic!("unexpected receive result: {other:?}"),
     }
     timeout(Duration::from_secs(10), connect).await.unwrap().unwrap();
+}
+
+/// A `PortData` message without ports is a protocol error, since it would cost no credits.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn empty_port_data_is_protocol_error() {
+    crate::init();
+
+    // Relay from B to A that injects an empty `PortData` message after the first `Data`
+    // message of B, on the same port.
+    let (b_tx, mut b_out) = futures::channel::mpsc::channel::<Bytes>(16);
+    let (a_tx, b_rx) = futures::channel::mpsc::channel::<Bytes>(16);
+    let (mut fwd_tx, a_rx) = futures::channel::mpsc::channel::<Bytes>(16);
+    wokio::spawn(async move {
+        let mut inject = None;
+        let mut injected = false;
+        while let Some(frame) = b_out.next().await {
+            // The payload of a data message follows its header.
+            let payload = inject.take();
+            if !injected && payload.is_none() && frame.first() == Some(&0x07) {
+                // Data header: type, port reference as varint, flags with the side flag 0x10.
+                let port_len = frame[1..].iter().position(|b| b & 0x80 == 0).unwrap() + 1;
+                let mut port_data = vec![0x08];
+                port_data.extend_from_slice(&frame[1..1 + port_len]);
+                // Same side flag, first and last chunk of a group.
+                port_data.push((frame[1 + port_len] & 0x10) | 0x03);
+                inject = Some(Bytes::from(port_data));
+            }
+            if fwd_tx.send(frame).await.is_err() {
+                break;
+            }
+            if let Some(port_data) = payload {
+                injected = true;
+                if fwd_tx.send(port_data).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let ((a_mux, _a_client, mut a_server), (b_mux, b_client, _b_server)) = try_join(
+        chmux::ChMux::new(cfg(), a_tx, a_rx.map(Ok::<_, io::Error>)),
+        chmux::ChMux::new(cfg(), b_tx, b_rx.map(Ok::<_, io::Error>)),
+    )
+    .await
+    .unwrap();
+    let a_mux = wokio::spawn(a_mux.run());
+    wokio::spawn(async move {
+        let _ = b_mux.run().await;
+    });
+
+    let (b_port, a_port) =
+        tokio::join!(b_client.connect_port(), async { a_server.accept().await.unwrap().unwrap() });
+    let (mut b_tx, _b_rx) = b_port.unwrap();
+    let (_a_tx, _a_rx) = a_port;
+    b_tx.send(Bytes::from_static(b"data")).await.unwrap();
+
+    match timeout(Duration::from_secs(10), a_mux).await.expect("multiplexer still running").unwrap() {
+        Err(chmux::ChMuxError::Protocol(err)) => {
+            assert!(err.contains("without ports"), "unexpected error: {err}")
+        }
+        other => panic!("unexpected multiplexer result: {other:?}"),
+    }
 }

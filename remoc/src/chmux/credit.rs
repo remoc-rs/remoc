@@ -22,6 +22,15 @@ use super::{
     sizer::{BufferSize, BufferSizeQuery, BufferSizer, GlobalCreditsReport},
 };
 
+/// Credits each item received on a port costs in addition to its size, if the remote
+/// endpoint supports item credits.
+///
+/// This covers the memory a received item takes besides its payload.
+pub(crate) const ITEM_CREDITS: u32 = 128;
+
+/// Requests for received reports that a port may hold without item credits.
+pub(crate) const LEGACY_MAX_REPORTS: u32 = 256;
+
 // ===========================================================================
 // Credit accounting for sending data
 // ===========================================================================
@@ -98,11 +107,6 @@ impl MixedAssignedCredits {
     /// Empty assigned credits.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// True if no credits are contained.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 
     /// Available credits.
@@ -293,6 +297,7 @@ impl Drop for CreditProvider {
 }
 
 /// Requests and consumes credits for sending over a channel.
+#[derive(Clone)]
 pub(crate) struct CreditUser {
     inner: Weak<SendableCreditStore>,
     /// Whether data is sent anyway, when remote endpoint closed channel gracefully.
@@ -409,6 +414,24 @@ impl fmt::Display for UsedPortCredit {
     }
 }
 
+/// Represents a received request for a report, held until it is answered.
+///
+/// With item credits it holds the port credits it cost. Without them it counts towards
+/// the requests a port may hold, until it is dropped.
+#[derive(Debug)]
+pub(crate) struct UsedReportCredit {
+    credit: UsedPortCredit,
+    counted: Weak<PortCreditMonitorInner>,
+}
+
+impl Drop for UsedReportCredit {
+    fn drop(&mut self) {
+        if let Some(monitor) = self.counted.upgrade() {
+            monitor.reports.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// How much of a port's receive buffer the remote endpoint is using.
 ///
 /// Shared between the [PortCreditMonitor], which accounts credits as data arrives, and the
@@ -431,6 +454,10 @@ struct PortCreditMonitorInner {
     global_credit_usage: AtomicU8,
     /// Whether the receiver of the port has been dropped.
     receiver_dropped: AtomicBool,
+    /// Credits each received item costs in addition to its size, 0 if item credits are not in effect.
+    item_credits: u32,
+    /// Requests for received reports held by the port without item credits.
+    reports: AtomicU32,
 }
 
 impl PortCreditMonitorInner {
@@ -496,6 +523,27 @@ impl PortCreditMonitor {
         }
 
         Ok(UsedPortCredit { port: port_credits, global: global_credits })
+    }
+
+    /// Use credits for a request for a received report.
+    ///
+    /// With item credits it costs port credits; without them, the port holds at most
+    /// [LEGACY_MAX_REPORTS] requests.
+    pub fn use_report<SinkError, StreamError>(
+        &self,
+    ) -> Result<UsedReportCredit, ChMuxError<SinkError, StreamError>> {
+        // Without item credits the request costs nothing, so count it instead.
+        if self.0.item_credits == 0 {
+            if self.0.reports.fetch_add(1, Ordering::Relaxed) >= LEGACY_MAX_REPORTS {
+                return Err(ChMuxError::Protocol(format!(
+                    "remote endpoint requested more than {LEGACY_MAX_REPORTS} received reports"
+                )));
+            }
+            return Ok(UsedReportCredit { credit: UsedPortCredit::default(), counted: Arc::downgrade(&self.0) });
+        }
+
+        let credit = self.use_credits(self.0.item_credits, 0)?;
+        Ok(UsedReportCredit { credit, counted: Weak::new() })
     }
 
     /// Whether the credit monitor currently requests the remote endpoint to stop using global credits on this port.
@@ -569,13 +617,16 @@ impl PortCreditReturner {
     /// [Self::ready] must have been called before this function is called.
     pub fn start_return(&mut self, credit: UsedPortCredit, remote_port: SidePort, tx: &mpsc::Sender<PortEvt>) {
         assert!(self.tasks.is_empty(), "start_return called without ready");
+        self.return_credit(credit, remote_port, tx);
+    }
 
+    fn return_credit(&mut self, credit: UsedPortCredit, remote_port: SidePort, tx: &mpsc::Sender<PortEvt>) {
         let Some(monitor) = self.monitor.upgrade() else { return };
 
-        // Make sure remote endpoint has at least 4 credits (size of u32),
-        // to be able to send a port data message with one port chunk.
+        // Make sure remote endpoint has at least the credits of a port data message
+        // with one port, 4 (size of u32) plus the item credits.
         let mut return_threshold = (monitor.port_limit / Self::RETURN_QUOT).max(1);
-        if monitor.port_limit - return_threshold <= size_of::<u32>() as u32 {
+        if monitor.port_limit - return_threshold <= size_of::<u32>() as u32 + monitor.item_credits {
             return_threshold = 1;
         }
 
@@ -657,17 +708,25 @@ impl PortCreditReturner {
         }
     }
 
-    /// Starts reporting that messages have been processed.
+    /// Starts reporting that messages have been processed, answering the request for the
+    /// report and returning its credits.
     ///
     /// [Self::ready] must have been called before this function is called.
-    pub fn start_report_processed(&mut self, remote_port: SidePort, tx: &mpsc::Sender<PortEvt>) {
+    pub fn start_report_processed(
+        &mut self, mut report: UsedReportCredit, remote_port: SidePort, tx: &mpsc::Sender<PortEvt>,
+    ) {
         assert!(self.tasks.is_empty(), "report_received called without ready");
         self.queue_port_evt(tx, PortEvt::ReceivedReport { remote_port, alive: self.alive() });
+        self.return_credit(mem::take(&mut report.credit), remote_port, tx);
     }
 }
 
 /// A pair of [PortCreditMonitor] and [PortCreditReturner].
-pub(crate) fn port_credit_monitor(limit: u32, throttle: u32) -> (PortCreditMonitor, PortCreditReturner) {
+///
+/// Each received item costs `item_credits` in addition to its size, 0 without item credits.
+pub(crate) fn port_credit_monitor(
+    limit: u32, throttle: u32, item_credits: u32,
+) -> (PortCreditMonitor, PortCreditReturner) {
     let inner = Arc::new(PortCreditMonitorInner {
         port_used: 0.into(),
         port_limit: limit,
@@ -678,6 +737,8 @@ pub(crate) fn port_credit_monitor(limit: u32, throttle: u32) -> (PortCreditMonit
         global_allowed: true.into(),
         global_credit_usage: PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_ACTIVE.into(),
         receiver_dropped: false.into(),
+        item_credits,
+        reports: 0.into(),
     });
     let returner = PortCreditReturner { monitor: Arc::downgrade(&inner), to_return: 0, tasks: VecDeque::new() };
     let monitor = PortCreditMonitor(inner);

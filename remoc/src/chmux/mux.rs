@@ -29,11 +29,11 @@ use tokio::{
 use tokio_util::sync::ReusableBoxFuture;
 
 use super::{
-    AnyStorage, Cfg, ChMuxError, PROTOCOL_VERSION,
+    AnyStorage, Cfg, ChMuxError, LegacyCreditAccounting, PROTOCOL_VERSION,
     client::{Client, ClientReq, ConnectRsp, PreConnectState},
     credit::{
-        CreditPool, CreditProvider, CreditUser, GlobalCreditMonitor, MixedCreditUser, PortCreditMonitor,
-        ReceiverAlive, UsedGlobalCredit, credit_send_pair, port_credit_monitor,
+        CreditPool, CreditProvider, CreditUser, GlobalCreditMonitor, ITEM_CREDITS, MixedCreditUser,
+        PortCreditMonitor, ReceiverAlive, UsedGlobalCredit, credit_send_pair, port_credit_monitor,
     },
     listener::{Listener, PreConnected, RemoteConnectMsg, Request},
     msg::{DataCredits, ExchangedCfg, GlobalCredits, MultiplexMsg, PortDataItem},
@@ -349,6 +349,12 @@ pub struct ChMux<TransportSink, TransportStream> {
     outstanding_inhibit_global_credit_usage_ports: BTreeSet<SidePort>,
     /// Port pool for handling pre-connected open port requests.
     pre_connect_port_pool: VecDeque<ReservedPort>,
+    /// Credits each item sent to the remote endpoint costs in addition to its size,
+    /// 0 if item credits are not in effect.
+    send_item_credits: u32,
+    /// Credits each item received from the remote endpoint costs in addition to its size,
+    /// 0 if item credits are not in effect.
+    receive_item_credits: u32,
 }
 
 impl<TransportSink, TransportStream> fmt::Debug for ChMux<TransportSink, TransportStream> {
@@ -401,6 +407,15 @@ where
         let (remote_protocol_version, remote_cfg) = match cfg.connection_timeout {
             Some(dur) => timeout(dur, fut).await.map_err(|_| ChMuxError::Timeout)??,
             None => fut.await?,
+        };
+
+        // Item credits are in effect if both endpoints support them.
+        let (send_item_credits, receive_item_credits) = match remote_cfg.item_credits {
+            Some(remote) if cfg.capabilities.item_credits => (remote.get(), ITEM_CREDITS),
+            _ if cfg.legacy_credit_accounting == LegacyCreditAccounting::Refuse => {
+                return Err(ChMuxError::Protocol("remote endpoint does not support item credits".to_string()));
+            }
+            _ => (0, 0),
         };
 
         // Enable variable integer encoding of message length if supported.
@@ -466,6 +481,8 @@ where
             remote_credits_report,
             outstanding_inhibit_global_credit_usage_ports: BTreeSet::new(),
             pre_connect_port_pool,
+            send_item_credits,
+            receive_item_credits,
         };
 
         let client = Client::new(
@@ -651,8 +668,11 @@ where
         let receiver_tx = self.channel_tx.clone();
         let high_priority_receiver_tx = self.high_priority_channel_tx.clone();
         let (receiver_tx_data, receiver_rx_data) = mpsc::unbounded_channel();
-        let (receiver_credit_monitor, receiver_credit_returner) =
-            port_credit_monitor(self.local_cfg.port_receive_buffer, self.local_cfg.port_receive_throttle);
+        let (receiver_credit_monitor, receiver_credit_returner) = port_credit_monitor(
+            self.local_cfg.port_receive_buffer,
+            self.local_cfg.port_receive_throttle,
+            self.receive_item_credits,
+        );
         let (pre_connected_tx, pre_connected_rx) =
             pre_connect_credit.as_ref().map(|_| watch::channel(PreConnectState::PreConnected)).unzip();
 
@@ -688,6 +708,7 @@ where
             remote_port,
             self.remote_cfg.chunk_size as usize,
             self.local_cfg.max_data_size,
+            self.send_item_credits,
             sender_tx,
             MixedCreditUser::new(sender_credit_user, self.send_credit_user.clone()),
             Arc::downgrade(&hangup_recved),
@@ -1472,7 +1493,7 @@ where
                 };
 
                 // Determine split between port and global credits.
-                let total = size.max(1);
+                let total = size.max(1).saturating_add(self.receive_item_credits);
                 let (global_credit, port_credit) = match credits {
                     DataCredits::PortOnly => {
                         (UsedGlobalCredit::default(), receiver_credit_monitor.use_credits(total, 0)?)
@@ -1521,7 +1542,12 @@ where
 
                 let credit = match ports.len().checked_mul(size_of::<u32>()).and_then(|v| u32::try_from(v).ok()) {
                     Some(size) if size <= self.local_cfg.chunk_size => {
-                        receiver_credit_monitor.use_credits(size, 0)?
+                        // Each port costs 4 credits plus the item credits.
+                        let items = u32::try_from(ports.len()).unwrap_or(u32::MAX);
+                        receiver_credit_monitor.use_credits(
+                            size.saturating_add(items.saturating_mul(self.receive_item_credits)),
+                            0,
+                        )?
                     }
                     _ => {
                         return Err(protocol_err(format!(
@@ -1592,14 +1618,18 @@ where
             // Request to report when data up to this point has been processed.
             MultiplexMsg::RequestReceivedReport { mut port } => {
                 port.flip();
-                let Some(PortState::Connected { receiver_tx_data: Some(receiver_tx_data), .. }) =
-                    self.ports.get(&port)
+                let Some(PortState::Connected {
+                    receiver_tx_data: Some(receiver_tx_data),
+                    receiver_credit_monitor,
+                    ..
+                }) = self.ports.get(&port)
                 else {
                     return Err(protocol_err(format!(
                         "received processed report request for non-connected or finished local port {port}",
                     )));
                 };
-                let _ = receiver_tx_data.send(PortReceiveMsg::RequestReceivedReport);
+                let report = receiver_credit_monitor.use_report()?;
+                let _ = receiver_tx_data.send(PortReceiveMsg::RequestReceivedReport(report));
             }
 
             // Remote reports that data has been processed.

@@ -17,7 +17,10 @@ use remoc::chmux;
 async fn port_data_fits_into_frame() {
     crate::init();
 
-    let cfg = chmux::Cfg { max_ports: 65_536, ..cfg() };
+    // The port credits allow sending the ports the chunk size permits in one message,
+    // each costing 4 credits plus 128 item credits.
+    let chunk_size = cfg().chunk_size;
+    let cfg = chmux::Cfg { max_ports: 65_536, port_receive_buffer: chunk_size / 4 * (4 + 128), ..cfg() };
     let max_frame_len = cfg.max_frame_length() as usize;
 
     // In-memory transport that enforces the maximum frame length at the receiver.

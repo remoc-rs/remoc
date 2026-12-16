@@ -3,10 +3,11 @@
 use byteorder::{LE, ReadBytesExt, WriteBytesExt};
 use std::{
     io::{self, ErrorKind},
+    num::NonZeroU32,
     time::Duration,
 };
 
-use super::{Cfg, ChMuxError, port_allocator::SidePort, sizer::GlobalCreditsReport};
+use super::{Cfg, ChMuxError, credit::ITEM_CREDITS, port_allocator::SidePort, sizer::GlobalCreditsReport};
 use crate::varint::{VarintRead, VarintWrite};
 
 fn invalid_data(msg: &str) -> io::Error {
@@ -699,6 +700,9 @@ pub struct ExchangedCfg {
     /// Nonce of the acknowledged handshake, or 0 if the sender does not ask for an
     /// acknowledgement of its Hello message.
     pub nonce: u64,
+    /// Credits each item received by the sender costs in addition to its size,
+    /// if item credits are supported.
+    pub item_credits: Option<NonZeroU32>,
 }
 
 impl ExchangedCfg {
@@ -725,6 +729,7 @@ impl ExchangedCfg {
             port_id: caps.port_id,
             global_credits_enabled: caps.global_credits,
             nonce: 0,
+            item_credits: caps.item_credits.then_some(ITEM_CREDITS).and_then(NonZeroU32::new),
         }
     }
 
@@ -752,6 +757,10 @@ impl ExchangedCfg {
         writer.write_u8(self.port_id.into())?;
         writer.write_u8(self.global_credits_enabled.into())?;
         writer.write_u64::<LE>(self.nonce)?;
+
+        if let Some(item_credits) = self.item_credits {
+            writer.write_u32::<LE>(item_credits.get())?;
+        }
 
         Ok(())
     }
@@ -789,6 +798,7 @@ impl ExchangedCfg {
             port_id: version == 3,
             global_credits_enabled: true,
             nonce: 0,
+            item_credits: None,
         };
 
         let Ok(global_credits) = reader.read_u32::<LE>() else { return Ok(this) };
@@ -831,6 +841,14 @@ impl ExchangedCfg {
 
         let Ok(nonce) = reader.read_u64::<LE>() else { return Ok(this) };
         this.nonce = nonce;
+
+        let Ok(item_credits) = reader.read_u32::<LE>() else { return Ok(this) };
+        match (NonZeroU32::new(item_credits), item_credits.checked_add(4)) {
+            (Some(item_credits), Some(min_buffer)) if this.port_receive_buffer >= min_buffer => {
+                this.item_credits = Some(item_credits)
+            }
+            _ => return Err(invalid_data("item_credits")),
+        }
 
         Ok(this)
     }

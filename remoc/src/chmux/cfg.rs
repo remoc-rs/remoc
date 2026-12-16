@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::{
+    credit::ITEM_CREDITS,
     msg::MAX_MSG_LENGTH,
     sizer::{BufferSizer, DynamicBuffer},
 };
@@ -21,6 +22,27 @@ pub enum OnPortsExhausted {
     Wait,
     /// Wait for a port to become available for the specified duration, then fail.
     Timeout(Duration),
+}
+
+/// Credit accounting with a legacy remote endpoint that does not support item credits.
+///
+/// Remoc counts each item received on a port, such as a chunk of data, with its size plus a
+/// fixed overhead, so that the [port receive buffer](Cfg::port_receive_buffer) and the
+/// [shared receive buffer](Cfg::shared_receive_buffer) bound the memory the received items
+/// take. Remote endpoints of Remoc versions before 0.20.11 do not support this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum LegacyCreditAccounting {
+    /// Refuse the connection with a protocol error.
+    ///
+    /// This is recommended if you only connect to peers running Remoc 0.20.11 or later.
+    Refuse,
+    /// Accept the connection and count received items with their size only.
+    ///
+    /// This allows legacy endpoints to use less accurate memory accounting.
+    #[default]
+    Relaxed,
 }
 
 /// Capabilities announced to the remote endpoint during the handshake.
@@ -48,6 +70,8 @@ pub struct Capabilities {
     pub postbag_version: postbag::cfg::Version,
     /// Announce that Postbag can skip serializing fields.
     pub postbag_allow_skip: bool,
+    /// Announce support for item credits.
+    pub item_credits: bool,
     #[doc(hidden)]
     pub _non_exhaustive: (),
 }
@@ -69,6 +93,7 @@ impl Default for Capabilities {
             postbag_allow_skip: postbag::cfg::Full::new().allow_skip(),
             #[cfg(not(feature = "serde"))]
             postbag_allow_skip: true,
+            item_credits: true,
             _non_exhaustive: (),
         }
     }
@@ -123,12 +148,17 @@ pub struct Cfg {
     ///
     /// By default this is disabled.
     pub acknowledged_handshake: bool,
+    /// Credit accounting with a remote endpoint that does not support item credits.
+    ///
+    /// By default the connection is accepted ([LegacyCreditAccounting::Relaxed]).
+    pub legacy_credit_accounting: LegacyCreditAccounting,
     /// Maximum number of open ports.
     ///
     /// Together with the buffer sizes this bounds the memory the remote endpoint can make
     /// this endpoint hold: at most `max_ports` times
     /// [port_receive_buffer](Self::port_receive_buffer), plus the largest size the
     /// [shared receive buffer](Self::shared_receive_buffer) may grow to.
+    /// This includes the memory received items take besides their payload.
     /// Note that a port opened by the remote endpoint only counts
     /// once your code accepts it, so how close you come to this bound is up to your
     /// application; the exception is [connect_queue](Self::connect_queue).
@@ -175,8 +205,10 @@ pub struct Cfg {
     /// It is thus the amount of data a sender can transmit before back pressure from a receiver
     /// that does not consume it reaches the sender.
     ///
+    /// Each received item counts with its size plus a fixed overhead.
+    ///
     /// By default this is 128 kB.
-    /// This must be at least 4 bytes.
+    /// This must be at least 132 bytes and values below it are raised automatically.
     pub port_receive_buffer: u32,
     /// Receive buffer level at which to throttle a port in bytes.
     ///
@@ -275,6 +307,7 @@ impl Default for Cfg {
             flush_interval: None,
             io_frame_len_varint: None,
             acknowledged_handshake: false,
+            legacy_credit_accounting: LegacyCreditAccounting::default(),
             io_buffer_size: 65_536,
             max_ports: 8192,
             ports_exhausted: OnPortsExhausted::Timeout(Duration::from_secs(60)),
@@ -296,11 +329,11 @@ impl Default for Cfg {
 }
 
 impl Cfg {
-    /// Checks the configuration.
+    /// Checks the configuration and applies legacy modifications.
     ///
     /// # Panics
     /// Panics if the configuration is invalid.
-    pub(crate) fn check(&self) {
+    pub(crate) fn check(&mut self) {
         if self.max_ports > 2u32.pow(30) {
             panic!("maximum ports must not exceed 2^30");
         }
@@ -309,9 +342,8 @@ impl Cfg {
             panic!("chunk size must be at least 4");
         }
 
-        if self.port_receive_buffer < 4 {
-            panic!("port receive buffer must be at least 4 bytes");
-        }
+        // A port request costs 4 credits plus the item credits.
+        self.port_receive_buffer = self.port_receive_buffer.max(size_of::<u32>() as u32 + ITEM_CREDITS);
 
         if self.shared_send_queue == 0 {
             panic!("shared send queue length must not be zero");

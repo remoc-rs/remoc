@@ -205,10 +205,10 @@ impl PreConnected {
     /// Extracts the decision notification, dropping the sender and receiver of the port.
     ///
     /// Returns a notification that notifies nobody, if there is no pre-connected port.
-    fn into_decision_sent_tx(pre_connected: Option<std::sync::Mutex<Self>>) -> oneshot::Sender<()> {
+    fn into_decision_sent_tx(pre_connected: Option<Box<std::sync::Mutex<Self>>>) -> oneshot::Sender<()> {
         match pre_connected {
             Some(pre_connected) => {
-                pre_connected.into_inner().unwrap_or_else(PoisonError::into_inner).decision_sent_tx
+                (*pre_connected).into_inner().unwrap_or_else(PoisonError::into_inner).decision_sent_tx
             }
             None => oneshot::channel().0,
         }
@@ -224,7 +224,7 @@ pub struct Request {
     wait: bool,
     allocator: PortAllocator,
     tx: mpsc::Sender<PortEvt>,
-    pre_connected: Option<std::sync::Mutex<PreConnected>>,
+    pre_connected: Option<Box<std::sync::Mutex<PreConnected>>>,
     done: bool,
     handle: Spawner,
 }
@@ -251,7 +251,7 @@ impl Request {
             wait,
             allocator,
             tx,
-            pre_connected: pre_connected.map(std::sync::Mutex::new),
+            pre_connected: pre_connected.map(|pc| Box::new(std::sync::Mutex::new(pc))),
             done: false,
             handle: Spawner::current(),
         }
@@ -306,7 +306,7 @@ impl Request {
         let permit = self.tx.reserve().await.map_err(|_| ListenerError::ChMux)?;
 
         let mutex = self.pre_connected.take().unwrap();
-        let PreConnected { sender, receiver, decision_sent_tx } = mutex.into_inner().unwrap();
+        let PreConnected { sender, receiver, decision_sent_tx } = (*mutex).into_inner().unwrap();
 
         // A tentative acceptance is not the final decision, thus the AcceptGuard notifies.
         permit.send(PortEvt::AcceptedAfterPreConnect {
@@ -341,7 +341,7 @@ impl Request {
         let permit = self.tx.reserve().await.map_err(|_| ListenerError::ChMux)?;
 
         let mutex = self.pre_connected.take().unwrap();
-        let PreConnected { sender, receiver, decision_sent_tx } = mutex.into_inner().unwrap();
+        let PreConnected { sender, receiver, decision_sent_tx } = (*mutex).into_inner().unwrap();
 
         permit.send(PortEvt::AcceptedAfterPreConnect {
             remote_port: self.remote_port,

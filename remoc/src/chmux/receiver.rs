@@ -11,7 +11,7 @@ use tokio_util::sync::ReusableBoxFuture;
 use super::{
     AnyStorage, ForwardError, PortAllocator, Request, Sender,
     client::PreConnectState,
-    credit::{PortCreditReturner, UsedGlobalCredit, UsedPortCredit},
+    credit::{PortCreditReturner, UsedGlobalCredit, UsedPortCredit, UsedReportCredit},
     forward,
     mux::PortEvt,
     port_allocator::SidePort,
@@ -200,7 +200,7 @@ pub(crate) enum PortReceiveMsg {
     /// Ports have been received.
     PortRequests(ReceivedPortRequests),
     /// Request to report when messages have been processed up to this point.
-    RequestReceivedReport,
+    RequestReceivedReport(UsedReportCredit),
     /// Sender has closed its end.
     Finished,
 }
@@ -618,8 +618,12 @@ impl Receiver {
                     }
 
                     // Report that message have been processed up to now.
-                    Some(PortReceiveMsg::RequestReceivedReport) => {
-                        self.channel_credits.start_report_processed(self.remote_port, &self.high_priority_tx);
+                    Some(PortReceiveMsg::RequestReceivedReport(report)) => {
+                        self.channel_credits.start_report_processed(
+                            report,
+                            self.remote_port,
+                            &self.high_priority_tx,
+                        );
                     }
 
                     // Port closure.
@@ -760,8 +764,8 @@ impl Receiver {
                 }
 
                 // Report that message have been processed up to now.
-                Some(PortReceiveMsg::RequestReceivedReport) => {
-                    self.channel_credits.start_report_processed(self.remote_port, &self.high_priority_tx);
+                Some(PortReceiveMsg::RequestReceivedReport(report)) => {
+                    self.channel_credits.start_report_processed(report, self.remote_port, &self.high_priority_tx);
                 }
 
                 // Port closure.

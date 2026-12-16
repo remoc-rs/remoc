@@ -89,8 +89,11 @@ async fn differing_configurations_are_negotiated() {
     a_tx.send(sent.clone()).await.unwrap();
     assert_eq!(b_rx.recv().await.unwrap().unwrap(), sent, "value was altered from small to large chunks");
 
-    b_tx.send(sent.clone()).await.unwrap();
-    assert_eq!(a_rx.recv().await.unwrap().unwrap(), sent, "value was altered from large to small chunks");
+    // Receive while sending: the small chunks cost more credits than a receiver that
+    // does not consume them holds.
+    let (sending, received) = tokio::join!(b_tx.send(sent.clone()), a_rx.recv());
+    sending.unwrap();
+    assert_eq!(received.unwrap().unwrap(), sent, "value was altered from large to small chunks");
 }
 
 /// A loopback connection delivers what is sent over it.

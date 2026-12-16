@@ -5,6 +5,7 @@ mod forward;
 mod frame_length;
 mod global_credits;
 mod handshake;
+mod item_credits;
 mod port_requests;
 mod ports_exhausted;
 mod storage;

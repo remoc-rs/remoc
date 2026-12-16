@@ -8,7 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - chmux: optional acknowledged handshake, enabled by `Cfg::acknowledged_handshake`
 - codec: added the XML codec, enabled by the `codec-xml` crate feature
+- chmux: item credits: each item received on a port costs credits in addition to its size
+  for more accurate memory accounting
+- chmux: `Cfg::legacy_credit_accounting` chooses whether to accept remote endpoints with
+  less accurate credit accounting
 ### Fixed
+- chmux: fix sending of empty port data messages in a loop
+- chmux: fix unbounded memory use due to requests for received reports
 - chmux: fix panic caused by zero sized shared receive buffer
 - chmux: reject port requests of an unfinished message when remote sender is dropped
 - chmux: deliver port requests that cancel a chunked reception instead of rejecting them

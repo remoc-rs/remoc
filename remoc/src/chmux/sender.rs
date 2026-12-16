@@ -9,7 +9,7 @@ use futures::{
 use std::{
     error::Error,
     fmt,
-    mem::size_of,
+    mem::{self, size_of},
     pin::Pin,
     sync::{
         Arc, Weak,
@@ -269,6 +269,8 @@ pub struct Sender {
     remote_port: SidePort,
     chunk_size: usize,
     max_data_size: usize,
+    /// Credits each item costs in addition to its size, 0 if item credits are not in effect.
+    item_credits: u32,
     tx: mpsc::Sender<PortEvt>,
     credits: MixedCreditUser,
     hangup_recved: Weak<AtomicBool>,
@@ -299,7 +301,7 @@ impl Sender {
     /// Create a new sender.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        local_port: SidePort, remote_port: SidePort, chunk_size: usize, max_data_size: usize,
+        local_port: SidePort, remote_port: SidePort, chunk_size: usize, max_data_size: usize, item_credits: u32,
         tx: mpsc::Sender<PortEvt>, credits: MixedCreditUser, hangup_recved: Weak<AtomicBool>,
         hangup_notify: Weak<std::sync::Mutex<Option<Vec<oneshot::Sender<()>>>>>, port_allocator: PortAllocator,
         storage: AnyStorage, all_received_supported: bool,
@@ -310,6 +312,7 @@ impl Sender {
             remote_port,
             chunk_size,
             max_data_size,
+            item_credits,
             tx,
             credits,
             hangup_recved,
@@ -346,6 +349,13 @@ impl Sender {
     /// advisory purposes.
     pub fn max_data_size(&self) -> usize {
         self.max_data_size
+    }
+
+    /// Credits for sending `len` bytes of data in chunks, saturating at `u32::MAX`.
+    fn data_cost(&self, len: usize) -> u32 {
+        let chunks = len.div_ceil(self.chunk_size).max(1);
+        let cost = len.max(1).saturating_add(chunks.saturating_mul(self.item_credits as usize));
+        cost.try_into().unwrap_or(u32::MAX)
     }
 
     /// Checks whether a possible error is due to the rejection of a pre-connected
@@ -385,14 +395,15 @@ impl Sender {
 
     async fn do_send(&mut self, mut data: Bytes) -> Result<(), SendError> {
         if data.is_empty() {
-            let mut credits = self.credits.request(1, 1).await?;
+            let cost = 1 + self.item_credits;
+            let mut credits = self.credits.request(cost, cost).await?;
 
             let msg = PortEvt::SendData {
                 remote_port: self.remote_port,
                 data,
                 first: true,
                 last: true,
-                credits: credits.take(1),
+                credits: credits.take(cost),
             };
             self.tx.send(msg).await?;
         } else {
@@ -400,16 +411,18 @@ impl Sender {
             let mut credits = MixedAssignedCredits::default();
 
             while !data.is_empty() {
-                if credits.is_empty() {
-                    credits = self.credits.request(data.len().try_into().unwrap_or(u32::MAX), 1).await?;
+                if credits.available() <= self.item_credits {
+                    // Give back credits too few for a chunk before waiting for more.
+                    drop(mem::take(&mut credits));
+                    credits = self.credits.request(self.data_cost(data.len()), self.item_credits + 1).await?;
                 }
 
-                let at = data.len().min(self.chunk_size).min(credits.available() as usize);
+                let at = data.len().min(self.chunk_size).min((credits.available() - self.item_credits) as usize);
                 let chunk = data.split_to(at);
 
                 let msg = PortEvt::SendData {
                     remote_port: self.remote_port,
-                    credits: credits.take(chunk.len() as u32),
+                    credits: credits.take(chunk.len() as u32 + self.item_credits),
                     data: chunk,
                     first,
                     last: data.is_empty(),
@@ -455,14 +468,15 @@ impl Sender {
         let mut data = data.clone();
 
         if data.is_empty() {
-            match self.credits.try_request(1, 1)? {
+            let cost = 1 + self.item_credits;
+            match self.credits.try_request(cost, cost)? {
                 Some(mut credits) => {
                     let msg = PortEvt::SendData {
                         remote_port: self.remote_port,
                         data,
                         first: true,
                         last: true,
-                        credits: credits.take(1),
+                        credits: credits.take(cost),
                     };
                     self.tx.try_send(msg)?;
                     Ok(())
@@ -470,7 +484,7 @@ impl Sender {
                 None => Err(TrySendError::Full),
             }
         } else {
-            let req = data.len().try_into().unwrap_or(u32::MAX);
+            let req = self.data_cost(data.len());
             match self.credits.try_request(req, req)? {
                 Some(mut credits) => {
                     let mut first = true;
@@ -480,7 +494,7 @@ impl Sender {
 
                         let msg = PortEvt::SendData {
                             remote_port: self.remote_port,
-                            credits: credits.take(chunk.len() as u32),
+                            credits: credits.take(chunk.len() as u32 + self.item_credits),
                             data: chunk,
                             first,
                             last: data.is_empty(),
@@ -572,23 +586,25 @@ impl Sender {
         let mut first = true;
         let mut credits = AssignedCredits::empty(CreditPool::Port);
 
+        // Each port costs four credits plus the item credits.
+        let port_cost = size_of::<u32>() as u32 + self.item_credits;
+
         while !ports_response.is_empty() {
-            if credits.is_empty() {
-                let data_len = ports_response.len() * size_of::<u32>();
-                credits = self
-                    .credits
-                    .port
-                    .request(data_len.min(u32::MAX as usize) as u32, size_of::<u32>() as u32)
-                    .await?;
+            if credits.available() < port_cost {
+                // Give back credits too few for a port before waiting for more.
+                drop(mem::replace(&mut credits, AssignedCredits::empty(CreditPool::Port)));
+                let req = ports_response.len().saturating_mul(port_cost as usize);
+                credits = self.credits.port.request(req.try_into().unwrap_or(u32::MAX), port_cost).await?;
             }
 
-            // Each port costs four credits and the encoded message must fit into a frame.
-            let max_ports = (self.chunk_size.min(credits.available() as usize) / size_of::<u32>())
+            // The encoded message must fit into a frame.
+            let max_ports = (self.chunk_size / size_of::<u32>())
+                .min((credits.available() / port_cost) as usize)
                 .min(max_port_data_items(self.chunk_size));
             let next =
                 if ports_response.len() > max_ports { ports_response.split_off(max_ports) } else { Vec::new() };
 
-            credits.take((ports_response.len() * size_of::<u32>()) as u32);
+            credits.take(ports_response.len() as u32 * port_cost);
 
             let msg = PortEvt::SendPorts {
                 remote_port: self.remote_port,
@@ -640,12 +656,19 @@ impl Sender {
         let tx = self.tx.clone();
         let all_received_supported = self.all_received_supported;
         let is_sendable = self.credits.port.check_sendable().is_ok();
+        let port_credits = self.credits.port.clone();
+        let item_credits = self.item_credits;
         let (processed_tx, processed_rx) = oneshot::channel();
         let msg = PortEvt::RequestReceivedReport { local_port: self.local_port(), processed_tx };
 
         let task = async move {
             if !all_received_supported || !is_sendable {
                 return;
+            }
+
+            if item_credits > 0 {
+                let Ok(mut credits) = port_credits.request(item_credits, item_credits).await else { return };
+                credits.take(item_credits);
             }
 
             let _ = tx.send(msg).await;
@@ -754,9 +777,14 @@ impl<'a> ChunkSender<'a> {
     }
 
     async fn do_send_int(&mut self, mut data: Bytes, finish: bool) -> Result<(), SendError> {
+        let item_credits = self.sender.item_credits;
+
         if data.is_empty() {
-            if self.credits.is_empty() {
-                self.credits = self.sender.credits.request(1, 1).await?;
+            let cost = 1 + item_credits;
+            if self.credits.available() < cost {
+                // Give back credits too few for the chunk before waiting for more.
+                self.credits = MixedAssignedCredits::default();
+                self.credits = self.sender.credits.request(cost, cost).await?;
             }
 
             let msg = PortEvt::SendData {
@@ -764,24 +792,29 @@ impl<'a> ChunkSender<'a> {
                 data,
                 first: self.first,
                 last: finish,
-                credits: self.credits.take(1),
+                credits: self.credits.take(cost),
             };
             self.sender.tx.send(msg).await?;
 
             self.first = false;
         } else {
             while !data.is_empty() {
-                if self.credits.is_empty() {
+                if self.credits.available() <= item_credits {
+                    // Give back credits too few for a chunk before waiting for more.
+                    self.credits = MixedAssignedCredits::default();
                     self.credits =
-                        self.sender.credits.request(data.len().try_into().unwrap_or(u32::MAX), 1).await?;
+                        self.sender.credits.request(self.sender.data_cost(data.len()), item_credits + 1).await?;
                 }
 
-                let at = data.len().min(self.sender.chunk_size).min(self.credits.available() as usize);
+                let at = data
+                    .len()
+                    .min(self.sender.chunk_size)
+                    .min((self.credits.available() - item_credits) as usize);
                 let chunk = data.split_to(at);
 
                 let msg = PortEvt::SendData {
                     remote_port: self.sender.remote_port,
-                    credits: self.credits.take(chunk.len() as u32),
+                    credits: self.credits.take(chunk.len() as u32 + item_credits),
                     data: chunk,
                     first: self.first,
                     last: data.is_empty() && finish,

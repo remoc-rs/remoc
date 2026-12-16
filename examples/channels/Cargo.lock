@@ -652,9 +652,9 @@ dependencies = [
 
 [[package]]
 name = "wokio"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd0bc585c795015996e84202c1350798a1e50daa751a292d1682c39deae3362c"
+checksum = "8b077f068b0ba047d7e63a84a212d6a581e2ad2c52bcaac9ae29f91fb962c0da"
 dependencies = [
  "futures",
  "pin-project-lite",

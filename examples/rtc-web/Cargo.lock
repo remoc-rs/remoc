@@ -720,7 +720,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remoc"
-version = "0.20.9"
+version = "0.20.10"
 dependencies = [
  "byteorder",
  "bytes",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "remoc_macro"
-version = "0.20.9"
+version = "0.20.10"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1293,9 +1293,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wokio"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd0bc585c795015996e84202c1350798a1e50daa751a292d1682c39deae3362c"
+checksum = "8b077f068b0ba047d7e63a84a212d6a581e2ad2c52bcaac9ae29f91fb962c0da"
 dependencies = [
  "futures",
  "js-sys",

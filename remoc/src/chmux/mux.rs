@@ -1784,6 +1784,7 @@ where
             }
 
             // Remote endpoint will send no more connect requests.
+            MultiplexMsg::ClientFinish if self.remote_client_dropped => (),
             MultiplexMsg::ClientFinish => {
                 if let Some((listen_wait_tx, listen_no_wait_tx)) = &self.listen_tx {
                     // One additional slot is reserved in listen queue for sending the client

@@ -9,6 +9,7 @@ mod auto_traits;
 mod call_options;
 mod debug;
 mod default;
+mod default_codec;
 mod disconnect;
 mod errors;
 mod generics;

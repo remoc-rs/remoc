@@ -17,7 +17,7 @@
 //! on another machine with the endpoint id that has been printed.
 
 use iroh::{Endpoint, EndpointId, endpoint::presets};
-use remoc::{codec, prelude::*};
+use remoc::prelude::*;
 use std::{error::Error, sync::Arc, sync::Mutex, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, BufReader, stdin},
@@ -155,9 +155,7 @@ async fn serve() -> Result<(), Box<dyn Error>> {
             // --- Remoc: provide our object ---
 
             // The server executes the calls that are made using the client.
-            // Current limitations of the Rust compiler require that we explicitly
-            // specify the codec.
-            let (server, client) = MachineServerShared::<_, codec::Default>::new(machine);
+            let (server, client) = MachineServerShared::new(machine);
 
             // Run Remoc over the stream and send the client to the operator.
             // This would look the same for a TCP connection or a Unix socket.

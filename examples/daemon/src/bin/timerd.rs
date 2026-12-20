@@ -1,7 +1,7 @@
 //! A foreground daemon that keeps timers alive independently of its clients.
 
 use clap::Parser;
-use remoc::{codec, prelude::*};
+use remoc::prelude::*;
 use std::{collections::BTreeMap, sync::Arc};
 use timer_daemon_example::{AddError, NewTimer, Timer, TimerService, TimerServiceServerShared, local};
 use tokio::{
@@ -85,7 +85,7 @@ async fn serve(stream: local::Stream, timers: Arc<Timers>) -> Result<(), Box<dyn
     let (reader, writer) = tokio::io::split(stream);
     // Each connection gets an RPC server calling the same shared Timers object.
     // new() also creates a transferable client handle; the object stays here.
-    let (server, client) = TimerServiceServerShared::<_, codec::Default>::new(timers);
+    let (server, client) = TimerServiceServerShared::new(timers);
     // provide() establishes Remoc over the stream, sends the client handle as
     // the initial value, and starts the connection's background I/O task.
     // It returns after sending that value, not when the connection ends.

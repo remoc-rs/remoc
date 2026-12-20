@@ -1,7 +1,7 @@
 //! This crate implements the server of the remote pizzeria service.
 #![warn(missing_docs)]
 
-use remoc::{codec, prelude::*};
+use remoc::prelude::*;
 use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, time::sleep};
 use tracing::{Instrument, info_span, instrument};
@@ -90,10 +90,7 @@ async fn main() {
                     //
                     // The server proxy executes all incoming method calls on the
                     // shared pizzeria_obj.
-                    //
-                    // Current limitations of the Rust compiler require that we
-                    // explicitly specify the codec.
-                    let (server, client) = PizzeriaServerShared::<_, codec::Default>::new(pizzeria_obj);
+                    let (server, client) = PizzeriaServerShared::new(pizzeria_obj);
 
                     // Establish a Remoc connection with default configuration over
                     // the TCP connection and provide (i.e. send) the pizzeria

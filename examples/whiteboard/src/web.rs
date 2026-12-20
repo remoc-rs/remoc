@@ -15,7 +15,7 @@ use iroh::{
     Endpoint, EndpointAddr, RelayMode, RelayUrl,
     endpoint::{Connection, presets},
 };
-use remoc::{codec, prelude::*};
+use remoc::prelude::*;
 use std::{fmt, sync::Arc, time::Duration};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use wasm_bindgen::prelude::*;
@@ -239,8 +239,7 @@ async fn serve_connection(connection: Connection, board: Arc<BoardObj>) -> Resul
 /// The client can be used in this browser or be sent to another one. In both cases its calls
 /// are executed by the server, which runs here.
 fn serve(board: Arc<BoardObj>) -> BoardClient {
-    // Current limitations of the Rust compiler require that we explicitly specify the codec.
-    let (server, client) = BoardServerShared::<_, codec::Default>::new(board);
+    let (server, client) = BoardServerShared::new(board);
     spawn_local(async move {
         let _ = server.serve().await;
     });

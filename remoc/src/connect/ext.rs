@@ -226,12 +226,8 @@ async fn connect_server() {
     let (socket_rx, socket_tx) = socket.into_split();
 
     // Create the server and client for the counter object.
-    //
-    // Current limitations of the Rust compiler require that we explicitly
-    // specify the codec.
     let counter_obj = Arc::new(RwLock::new(CounterObj { value: 0 }));
-    let (server, client) =
-        CounterServerSharedMut::<_, remoc::codec::Default>::new(counter_obj);
+    let (server, client) = CounterServerSharedMut::new(counter_obj);
 
     // Establish Remoc connection over TCP and provide (i.e. send)
     // the counter client to the client.

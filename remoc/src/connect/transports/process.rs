@@ -25,16 +25,18 @@ pub async fn connect(
 
 /// The counterpart running inside the child process.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    // Nothing here constrains the channel types, so they are named explicitly:
-    // this end sends responses and receives requests.
-    let (conn, mut tx, mut rx) =
-        remoc::Connect::io::<_, _, MyInitialRsp, MyInitialReq, remoc::codec::Default>(
-            remoc::Cfg::default(),
-            tokio::io::stdin(),
-            tokio::io::stdout(),
-        )
-        .await?;
+    let (conn, tx, rx) = remoc::Connect::io(
+        remoc::Cfg::default(),
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+    )
+    .await?;
     tokio::spawn(conn);
+
+    // Nothing else here constrains the channel types, so they are named explicitly:
+    // this end sends responses and receives requests.
+    let mut tx: rch::base::Sender<MyInitialRsp> = tx;
+    let mut rx: rch::base::Receiver<MyInitialReq> = rx;
 
     while let Some(_req) = rx.recv().await? {
         // Handle the initial request here; from this point on your application

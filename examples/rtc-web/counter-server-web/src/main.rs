@@ -15,7 +15,7 @@ use axum::{
 };
 use counter_web::{ChangeError, Counter, CounterServerSharedMut, HTTP_PORT};
 use futures::{SinkExt, StreamExt, future};
-use remoc::{codec, prelude::*};
+use remoc::prelude::*;
 use std::{net::Ipv4Addr, sync::Arc};
 use tokio::sync::RwLock;
 
@@ -127,7 +127,7 @@ async fn serve_client(socket: WebSocket, counter: SharedCounter) -> anyhow::Resu
     });
 
     // The macro-generated server executes calls on the counter shared by all connections.
-    let (server, client) = CounterServerSharedMut::<_, codec::Default>::new(counter);
+    let (server, client) = CounterServerSharedMut::new(counter);
 
     // Send its client proxy to the browser, then serve calls arriving through that proxy.
     remoc::Connect::framed(remoc::Cfg::default(), transport_tx, transport_rx)

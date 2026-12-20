@@ -1,7 +1,7 @@
 //! This crate implements the server of the remote counting service.
 #![warn(missing_docs)]
 
-use remoc::{codec, prelude::*};
+use remoc::prelude::*;
 use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::RwLock, time::sleep};
 use tracing::{Instrument, info_span};
@@ -115,10 +115,7 @@ async fn main() {
                 // Create a server proxy and client for the accepted connection.
                 //
                 // The server proxy executes all incoming method calls on the shared counter_obj.
-                //
-                // Current limitations of the Rust compiler require that we explicitly
-                // specify the codec.
-                let (server, client) = CounterServerSharedMut::<_, codec::Default>::new(counter_obj);
+                let (server, client) = CounterServerSharedMut::new(counter_obj);
 
                 // Establish a Remoc connection with default configuration over the TCP connection and
                 // provide (i.e. send) the counter client to the client.

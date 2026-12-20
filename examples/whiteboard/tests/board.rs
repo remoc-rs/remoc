@@ -15,7 +15,7 @@ async fn connect(board: Arc<BoardObj>) -> (BoardClient, tokio::task::JoinHandle<
     let (a, b) = duplex(4096);
     let task = tokio::spawn(async move {
         let (rx, tx) = split(a);
-        let (server, client) = BoardServerShared::<_, codec::Default>::new(board);
+        let (server, client) = BoardServerShared::new(board);
         let (conn, mut base_tx, _base_rx) =
             remoc::Connect::io::<_, _, _, (), codec::Default>(remoc::Cfg::default(), rx, tx).await.unwrap();
         base_tx.send(client).await.unwrap();
@@ -41,7 +41,7 @@ async fn share_board() {
     // The host uses its own board without any connection.
     let (host_tx, mut host_events) = unbounded_channel();
     let board = Arc::new(BoardObj::new(host_tx.clone()));
-    let (server, client) = BoardServerShared::<_, codec::Default>::new(board.clone());
+    let (server, client) = BoardServerShared::new(board.clone());
     tokio::spawn(server.serve());
     let host = Session::join(client, host_tx).await.unwrap();
     assert_eq!(host.color(), 0);
@@ -98,7 +98,7 @@ async fn share_board() {
 async fn board_full() {
     let (tx, _events) = unbounded_channel();
     let board = Arc::new(BoardObj::new(tx.clone()));
-    let (server, client) = BoardServerShared::<_, codec::Default>::new(board);
+    let (server, client) = BoardServerShared::new(board);
     tokio::spawn(server.serve());
     let mut sessions = Vec::new();
     for _ in 0..MAX_PARTICIPANTS {

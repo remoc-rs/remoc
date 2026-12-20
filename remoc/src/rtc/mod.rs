@@ -68,6 +68,11 @@
 //! need: [`Send`] when a method takes `self` or `&mut self` and [`Sync`] when a
 //! method takes `&self`.
 //!
+//! The servers use the [default codec](crate::codec::Default), unless another one is
+//! specified, for example `TraitServerShared::<_, codec::Json>::new(target)`.
+//! The same applies to a client or request receiver created on its own, for example
+//! `TraitClient::<codec::Json>::new()`.
+//!
 //! # Request receiver type
 //!
 //! Assuming the trait is called `Trait`, the request receiver will be called `TraitReqReceiver`.
@@ -370,8 +375,7 @@
 //!
 //!     // Create the server and its client for the counter object.
 //!     let counter_obj = Arc::new(RwLock::new(CounterObj::new()));
-//!     let (server, client) =
-//!         CounterServerSharedMut::<_, remoc::codec::Default>::new(counter_obj);
+//!     let (server, client) = CounterServerSharedMut::new(counter_obj);
 //!
 //!     // Establish the Remoc connection over TCP and send the client
 //!     // to the remote endpoint.

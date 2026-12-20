@@ -54,14 +54,13 @@ pub async fn serve(pipe_name: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 async fn serve_client(pipe: NamedPipeServer) -> Result<(), Box<dyn std::error::Error>> {
     let (pipe_rx, pipe_tx) = tokio::io::split(pipe);
-    let (conn, mut tx, mut rx) =
-        remoc::Connect::io::<_, _, MyInitialRsp, MyInitialReq, remoc::codec::Default>(
-            remoc::Cfg::default(),
-            pipe_rx,
-            pipe_tx,
-        )
-        .await?;
+    let (conn, tx, rx) =
+        remoc::Connect::io(remoc::Cfg::default(), pipe_rx, pipe_tx).await?;
     tokio::spawn(conn);
+
+    // This end sends responses and receives requests.
+    let mut tx: rch::base::Sender<MyInitialRsp> = tx;
+    let mut rx: rch::base::Receiver<MyInitialReq> = rx;
 
     while let Some(_req) = rx.recv().await? {
         tx.send(MyInitialRsp {}).await?;

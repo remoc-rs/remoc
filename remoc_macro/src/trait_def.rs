@@ -1,11 +1,11 @@
 //! Trait parsing and client and server generation.
 
 use proc_macro2::TokenStream;
-use quote::{TokenStreamExt, format_ident, quote};
+use quote::{ToTokens, TokenStreamExt, format_ident, quote};
 use std::{collections::HashSet, str::FromStr};
 use syn::{
-    Attribute, GenericParam, Generics, Ident, Lifetime, LifetimeParam, LitStr, Token, TypeParam, TypeParamBound,
-    Visibility, WhereClause, braced,
+    Attribute, GenericParam, Generics, Ident, Lifetime, LifetimeParam, LitStr, PredicateType, Token, Type,
+    TypeParam, TypeParamBound, Visibility, WhereClause, WherePredicate, braced,
     meta::ParseNestedMeta,
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
@@ -288,6 +288,90 @@ impl TraitDef {
                     req_rx: req_rx.req_rx,
                     monitor: ::remoc::rtc::monitor::req_receiver_monitor_as_server_monitor(req_rx.monitor),
                     #extra_fields
+                }
+            }
+        }
+    }
+
+    /// Inherent constructors of a server, request receiver or client type for the default codec.
+    ///
+    /// The default of a type parameter is not considered during type inference. Thus,
+    /// `TraitServer::new(target)` would fail to compile if nothing else determines the codec.
+    /// Since inherent functions take precedence over those of traits and these exist for the
+    /// default codec only, they make it the codec being used if none is specified. If another
+    /// codec is specified, the constructors of the trait are used.
+    ///
+    /// `ctor_trait` is the path of the trait providing the constructors and `target_ty`
+    /// is how the server type holds its target object, if it has any. The constructors
+    /// of a client type return the request receiver, all others return the client.
+    fn default_codec_ctors(
+        ty: &Ident, impl_generics: &Generics, ctor_trait: TokenStream, target_ty: Option<TokenStream>,
+        is_client: bool,
+    ) -> TokenStream {
+        let is_codec = |param: &GenericParam| matches!(param, GenericParam::Type(tp) if tp.ident == "Codec");
+
+        // Apply the default codec to the type.
+        let args = impl_generics.params.iter().map(|param| match param {
+            param if is_codec(param) => quote! { ::remoc::codec::Default },
+            GenericParam::Lifetime(lt) => lt.lifetime.to_token_stream(),
+            GenericParam::Type(tp) => tp.ident.to_token_stream(),
+            GenericParam::Const(cp) => cp.ident.to_token_stream(),
+        });
+        let default_ty = quote! { #ty < #(#args),* > };
+
+        // Remove the codec from the generics of the implementation.
+        let mut generics = impl_generics.clone();
+        generics.params = generics.params.into_iter().filter(|param| !is_codec(param)).collect();
+        if let Some(where_clause) = &mut generics.where_clause {
+            where_clause.predicates = std::mem::take(&mut where_clause.predicates)
+                .into_iter()
+                .filter(|pred| {
+                    !matches!(
+                        pred,
+                        WherePredicate::Type(PredicateType { bounded_ty: Type::Path(path), .. })
+                            if path.path.is_ident("Codec")
+                    )
+                })
+                .collect();
+        }
+        let (impl_generics, _, where_clause) = generics.split_for_impl();
+
+        let (target_param, target_arg) = match target_ty {
+            Some(ty) => (quote! { target: #ty, }, quote! { target, }),
+            None => (quote! {}, quote! {}),
+        };
+
+        let (other, other_ty) = if is_client {
+            ("request receiver", quote! { <Self as ::remoc::rtc::Client>::ReqReceiver })
+        } else {
+            ("client", quote! { <Self as ::remoc::rtc::ServerBase>::Client })
+        };
+
+        let doc = format!(
+            "Creates a [`{ty}`] and the {other} connected to it with the default request buffer size, \
+             using the [default codec](::remoc::codec::Default).\n\n\
+             To use another codec, specify it as the last type argument of [`{ty}`]."
+        );
+        let with_request_buffer_doc = format!(
+            "Creates a [`{ty}`] and the {other} connected to it with the specified request buffer size, \
+             using the [default codec](::remoc::codec::Default).\n\n\
+             To use another codec, specify it as the last type argument of [`{ty}`].\n\n\
+             # Panics\n\nPanics if `request_buffer` is zero."
+        );
+
+        quote! {
+            #[allow(dead_code)]
+            impl #impl_generics #default_ty #where_clause {
+                #[doc=#doc]
+                pub fn new(#target_param) -> (Self, #other_ty) {
+                    <Self as #ctor_trait>::new(#target_arg)
+                }
+
+                #[doc=#with_request_buffer_doc]
+                pub fn with_request_buffer(
+                    #target_param request_buffer: usize
+                ) -> (Self, #other_ty) {
+                    <Self as #ctor_trait>::with_request_buffer(#target_arg request_buffer)
                 }
             }
         }
@@ -877,6 +961,13 @@ impl TraitDef {
         let req_receiver = self.req_receiver_ident();
         let server = format_ident!("{}Server", &ident);
         let ctors = Self::server_ctors(quote! { Target }, quote! {});
+        let default_codec_ctors = Self::default_codec_ctors(
+            &server,
+            &impl_generics,
+            quote! { ::remoc::rtc::Server<Target, ::remoc::codec::Default> },
+            Some(quote! { Target }),
+            false,
+        );
 
         let doc = format!("Server for [{}] taking the target object by value.", ident);
 
@@ -930,6 +1021,8 @@ impl TraitDef {
                         ::remoc::rtc::monitor::ChainedMonitor(installed, monitor));
                 }
             }
+
+            #default_codec_ctors
 
             impl #impl_generics_impl ::remoc::rtc::Server <Target, Codec> for #server #impl_generics_ty #impl_generics_where {
                 #ctors
@@ -1006,6 +1099,13 @@ impl TraitDef {
         let req_receiver = self.req_receiver_ident();
         let server = format_ident!("{}ServerRef", &ident);
         let ctors = Self::server_ctors(quote! { &'target Target }, quote! {});
+        let default_codec_ctors = Self::default_codec_ctors(
+            &server,
+            &impl_generics,
+            quote! { ::remoc::rtc::ServerRef<'target, Target, ::remoc::codec::Default> },
+            Some(quote! { &'target Target }),
+            false,
+        );
 
         let doc = format!("Server for [{}] taking the target object by reference.", ident);
 
@@ -1047,6 +1147,8 @@ impl TraitDef {
                     self.monitor = ::std::boxed::Box::new(::remoc::rtc::monitor::ChainedMonitor(installed, monitor));
                 }
             }
+
+            #default_codec_ctors
 
             impl #impl_generics_impl ::remoc::rtc::ServerRef <'target, Target, Codec> for #server #impl_generics_ty #impl_generics_where
             {
@@ -1117,6 +1219,13 @@ impl TraitDef {
         let req_receiver = self.req_receiver_ident();
         let server = format_ident!("{}ServerRefMut", &ident);
         let ctors = Self::server_ctors(quote! { &'target mut Target }, quote! {});
+        let default_codec_ctors = Self::default_codec_ctors(
+            &server,
+            &impl_generics,
+            quote! { ::remoc::rtc::ServerRefMut<'target, Target, ::remoc::codec::Default> },
+            Some(quote! { &'target mut Target }),
+            false,
+        );
 
         let doc = format!("Server for [{}] taking the target object by mutable reference.", ident);
 
@@ -1164,6 +1273,8 @@ impl TraitDef {
                     self.monitor = ::std::boxed::Box::new(::remoc::rtc::monitor::ChainedMonitor(installed, monitor));
                 }
             }
+
+            #default_codec_ctors
 
             impl #impl_generics_impl ::remoc::rtc::ServerRefMut <'target, Target, Codec> for #server #impl_generics_ty #impl_generics_where
             {
@@ -1237,6 +1348,13 @@ impl TraitDef {
             quote! { ::std::sync::Arc<Target> },
             quote! { parallelism: ::remoc::rtc::DEFAULT_PARALLELISM, },
         );
+        let default_codec_ctors = Self::default_codec_ctors(
+            &server,
+            &impl_generics,
+            quote! { ::remoc::rtc::ServerShared<Target, ::remoc::codec::Default> },
+            Some(quote! { ::std::sync::Arc<Target> }),
+            false,
+        );
 
         let doc = format!("Server for [{}] taking the target object by shared reference.", ident);
 
@@ -1279,6 +1397,8 @@ impl TraitDef {
                     self.monitor = ::std::boxed::Box::new(::remoc::rtc::monitor::ChainedMonitor(installed, monitor));
                 }
             }
+
+            #default_codec_ctors
 
             impl #impl_generics_impl ::remoc::rtc::ServerShared <Target, Codec> for #server #impl_generics_ty #impl_generics_where
             {
@@ -1369,6 +1489,13 @@ impl TraitDef {
             quote! { ::std::sync::Arc<::remoc::rtc::LocalRwLock<Target>> },
             quote! { parallelism: ::remoc::rtc::DEFAULT_PARALLELISM, },
         );
+        let default_codec_ctors = Self::default_codec_ctors(
+            &server,
+            &impl_generics,
+            quote! { ::remoc::rtc::ServerSharedMut<Target, ::remoc::codec::Default> },
+            Some(quote! { ::std::sync::Arc<::remoc::rtc::LocalRwLock<Target>> }),
+            false,
+        );
 
         let doc = format!("Server for [{}] taking the target object by shared mutable reference.", ident);
 
@@ -1417,6 +1544,8 @@ impl TraitDef {
                     self.monitor = ::std::boxed::Box::new(::remoc::rtc::monitor::ChainedMonitor(installed, monitor));
                 }
             }
+
+            #default_codec_ctors
 
             impl #impl_generics_impl ::remoc::rtc::ServerSharedMut <Target, Codec> for #server #impl_generics_ty #impl_generics_where
             {
@@ -1510,6 +1639,14 @@ impl TraitDef {
 
         let doc = format!("Request receiver for [{}].\n\nCan be sent to a remote endpoint.", ident);
 
+        let default_codec_ctors = Self::default_codec_ctors(
+            &server,
+            &impl_generics,
+            quote! { ::remoc::rtc::ReqReceiver<::remoc::codec::Default> },
+            None,
+            false,
+        );
+
         let versioned_generics = Self::versioned_generics(&ty_generics);
         let impl_generics_where_pred = &impl_generics_where.unwrap().predicates;
 
@@ -1558,6 +1695,8 @@ impl TraitDef {
                     self.monitor = ::std::boxed::Box::new(::remoc::rtc::monitor::ChainedMonitor(installed, monitor));
                 }
             }
+
+            #default_codec_ctors
 
             impl #impl_generics_impl ::remoc::rtc::ReqReceiver <Codec> for #server #impl_generics_ty #impl_generics_where
             {
@@ -1945,6 +2084,9 @@ impl TraitDef {
             assoc_impl_items.append_all(quote! { type #n = #l; });
         }
 
+        let default_codec_ctors =
+            Self::default_codec_ctors(&client_ident, &impl_generics, quote! { ::remoc::rtc::Client }, None, true);
+
         let doc = format!("Remote client for [{}].\n\nCan be sent to a remote endpoint.", ident);
 
         // Allowing cloning if object is accessed by reference only.
@@ -2058,6 +2200,8 @@ impl TraitDef {
                     }
                 }
             }
+
+            #default_codec_ctors
 
             impl #impl_generics_impl ::remoc::rtc::Client for #client_ident #impl_generics_ty #impl_generics_where {
                 type ReqReceiver = #req_receiver #req_generics;

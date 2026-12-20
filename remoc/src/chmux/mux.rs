@@ -1426,13 +1426,13 @@ where
                     }
                     PortState::Connected {
                         pre_connected_tx: Some(pre_connected_tx), pre_connect_credit, ..
-                    } => {
-                        let _ = pre_connected_tx.send(PreConnectState::Accepted);
+                    } if !pre_connected_tx.borrow().is_decided() => {
+                        pre_connected_tx.send_replace(PreConnectState::Accepted);
                         *pre_connect_credit = None;
                     }
                     _ => {
                         return Err(protocol_err(format!(
-                            "received PortOpened message for port {client_port} not in connecting or pre-connected state"
+                            "received PortOpened message for port {client_port} not awaiting it"
                         )));
                     }
                 }
@@ -1455,13 +1455,13 @@ where
                     }
                     PortState::Connected {
                         pre_connected_tx: Some(pre_connected_tx), pre_connect_credit, ..
-                    } => {
-                        let _ = pre_connected_tx.send(PreConnectState::Rejected { no_ports });
+                    } if !pre_connected_tx.borrow().is_rejected() => {
+                        pre_connected_tx.send_replace(PreConnectState::Rejected { no_ports });
                         *pre_connect_credit = None;
                     }
                     _ => {
                         return Err(protocol_err(format!(
-                            "received Rejected message for port {client_port} not in connecting or pre-connected state"
+                            "received Rejected message for port {client_port} not awaiting it"
                         )));
                     }
                 }

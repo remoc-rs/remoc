@@ -129,6 +129,11 @@ impl PreConnectState {
     pub fn is_decided(&self) -> bool {
         !matches!(self, Self::PreConnected)
     }
+
+    /// Whether the connection has been rejected.
+    pub fn is_rejected(&self) -> bool {
+        matches!(self, Self::Rejected { .. })
+    }
 }
 
 /// An outstanding connection request.

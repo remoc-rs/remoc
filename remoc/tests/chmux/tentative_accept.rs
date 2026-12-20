@@ -1,6 +1,8 @@
 //! Tentative acceptance of pre-connected connection requests.
 
-use std::time::Duration;
+use bytes::Bytes;
+use futures::{SinkExt, StreamExt, future::try_join};
+use std::{future::Future, io, time::Duration};
 use wokio::time::timeout;
 
 #[cfg(all(target_family = "wasm", feature = "js"))]
@@ -428,4 +430,98 @@ async fn pre_connect_of_mixed_ports() {
         }
         other => panic!("unexpected receive result: {other:?}"),
     }
+}
+
+/// Pre-connects a port whose request is answered by `answer`, while the relay to the requester
+/// replaces each `PortOpened` or `Rejected` message by those that `relay` returns for it.
+///
+/// Returns the result of the multiplexer of the requester.
+async fn relayed_answer<Fut>(
+    relay: impl Fn(&Bytes) -> Vec<Bytes> + Send + 'static, answer: impl FnOnce(chmux::Request) -> Fut,
+) -> Result<(), chmux::ChMuxError<io::Error, io::Error>>
+where
+    Fut: Future<Output = ()>,
+{
+    let (b_tx, mut b_out) = futures::channel::mpsc::channel::<Bytes>(16);
+    let (a_tx, b_rx) = futures::channel::mpsc::channel::<Bytes>(16);
+    let (mut fwd_tx, a_rx) = futures::channel::mpsc::channel::<Bytes>(16);
+    wokio::spawn(async move {
+        while let Some(frame) = b_out.next().await {
+            let frames = if matches!(frame.first(), Some(0x05 | 0x06)) { relay(&frame) } else { vec![frame] };
+            for frame in frames {
+                if fwd_tx.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+
+    let ((a_mux, a_client, _a_server), (b_mux, _b_client, mut b_server)) = try_join(
+        chmux::ChMux::new(cfg(), a_tx.sink_map_err(io::Error::other), a_rx.map(Ok::<_, io::Error>)),
+        chmux::ChMux::new(cfg(), b_tx.sink_map_err(io::Error::other), b_rx.map(Ok::<_, io::Error>)),
+    )
+    .await
+    .unwrap();
+    let a_mux = wokio::spawn(a_mux.run());
+    wokio::spawn(async move {
+        let _ = b_mux.run().await;
+    });
+
+    let req = a_client.connect_req().unwrap().pre_connect().await;
+    let port = a_client.connect(req).await.unwrap();
+    answer(b_server.inspect().await.unwrap().unwrap()).await;
+
+    // The port ends by itself if the multiplexer does not fail.
+    let res = timeout(Duration::from_secs(2), a_mux).await;
+    drop(port);
+    match res {
+        Ok(res) => res.unwrap(),
+        Err(_) => Ok(()),
+    }
+}
+
+/// An acceptance may be followed by one rejection, and everything else that answers a
+/// request again is a protocol error.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn repeated_answer_is_protocol_error() {
+    crate::init();
+
+    fn assert_protocol_error(res: Result<(), chmux::ChMuxError<io::Error, io::Error>>, msg: &str) {
+        match res {
+            Err(chmux::ChMuxError::Protocol(err)) => assert!(err.contains(msg), "unexpected error: {err}"),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    async fn accept(req: chmux::Request) {
+        req.accept().await.unwrap();
+    }
+
+    async fn reject(req: chmux::Request) {
+        req.reject(false).await;
+    }
+
+    async fn reject_tentative(req: chmux::Request) {
+        let (_tx, _rx, guard) = req.accept_tentatively().await.unwrap();
+        guard.reject(false).await;
+    }
+
+    let once = |frame: &Bytes| vec![frame.clone()];
+    let twice = |frame: &Bytes| vec![frame.clone(), frame.clone()];
+    // `PortOpened` for the same port, for which the requester ignores the server port.
+    let opened_after = |frame: &Bytes| {
+        let mut opened = frame.to_vec();
+        opened[0] = 0x05;
+        opened.push(1);
+        vec![frame.clone(), opened.into()]
+    };
+
+    relayed_answer(once, accept).await.unwrap();
+    relayed_answer(once, reject).await.unwrap();
+    relayed_answer(once, reject_tentative).await.unwrap();
+
+    assert_protocol_error(relayed_answer(twice, accept).await, "PortOpened");
+    assert_protocol_error(relayed_answer(twice, reject).await, "Rejected");
+    assert_protocol_error(relayed_answer(opened_after, reject).await, "PortOpened");
 }

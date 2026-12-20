@@ -186,6 +186,10 @@ The following examples demonstrate channel passing, RPC, and transport setup.
     a pizzeria calls back into its client to report progress, with linked tracing spans.
   * [WebAssembly browser client](https://remoc.rs/examples/rtc-web.html):
     control a shared counter from a Rust browser client over WebSockets.
+  * [RPC over iroh](https://remoc.rs/iroh.html):
+    control a machine behind NAT over a peer-to-peer connection and let it call back.
+  * [Peer-to-peer whiteboard](https://remoc.rs/examples/whiteboard.html):
+    share a whiteboard served by a browser tab, using iroh and WebAssembly.
   * [Local timer daemon](https://remoc.rs/examples/daemon.html):
     schedule reminders over Unix sockets or Windows named pipes, with optional oneshot
     replies and broadcast notifications. Timers keep running after the adding client exits.

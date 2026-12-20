@@ -1,0 +1,31 @@
+[package]
+name = "remoc-whiteboard-example"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+remoc = { path = "../../remoc", features = ["js"] }
+
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "sync"] }
+wokio = { version = "0.1", features = ["web"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+iroh = { version = "1", default-features = false, features = ["tls-ring"] }
+js-sys = "0.3"
+qrcodegen = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

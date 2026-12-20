@@ -1,0 +1,219 @@
+/* Uses the colors of remoc.rs, if available. */
+#whiteboard {
+    --wb-accent: var(--accent, #d6007a);
+    --wb-bg: var(--bg, Canvas);
+    --wb-fg: var(--fg, CanvasText);
+    --wb-muted: var(--fg-muted, GrayText);
+    --wb-border: var(--border, #8885);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    color: var(--wb-fg);
+}
+
+/* The panels are next to the board if there is enough space. */
+@media (min-width: 56rem) {
+    #whiteboard {
+        grid-template-columns: minmax(0, 1fr) 17rem;
+    }
+}
+
+#whiteboard [hidden] {
+    display: none !important;
+}
+
+#whiteboard p {
+    margin: 0;
+}
+
+.wb-board {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    overflow: hidden;
+    border: 1px solid var(--wb-border);
+    border-radius: 10px;
+    background: var(--wb-bg);
+}
+
+.wb-board canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: crosshair;
+}
+
+.wb-cursor {
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    margin: -7px 0 0 -7px;
+    border: 2px solid var(--wb-bg);
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px currentColor;
+    background: currentColor;
+    pointer-events: none;
+    transition: left 60ms linear, top 60ms linear;
+}
+
+.wb-wave {
+    position: absolute;
+    bottom: 1rem;
+    display: grid;
+    place-items: center;
+    width: 4rem;
+    height: 4rem;
+    border-radius: 50%;
+    font-size: 2rem;
+    pointer-events: none;
+    animation: wb-wave 1.8s ease-out forwards;
+}
+
+@keyframes wb-wave {
+    0% { transform: translateY(100%) rotate(0); opacity: 0; }
+    20% { transform: translateY(0) rotate(-12deg); opacity: 1; }
+    40% { transform: translateY(0) rotate(12deg); }
+    60% { transform: translateY(0) rotate(-12deg); opacity: 1; }
+    100% { transform: translateY(-60%) rotate(0); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .wb-wave { animation-timing-function: step-end; }
+    .wb-cursor { transition: none; }
+}
+
+.wb-cover {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    padding: 1rem;
+    text-align: center;
+    background: color-mix(in srgb, var(--wb-bg) 88%, transparent);
+}
+
+.wb-cover .wb-notice {
+    max-width: 34rem;
+    color: var(--wb-muted);
+    font-size: 0.8rem;
+    line-height: 1.4;
+}
+
+[data-id="message"]:empty {
+    display: none;
+}
+
+/* The notice needs more space than a small board has. */
+@media (max-width: 36rem) {
+    .wb-board:has(.wb-cover:not([hidden])) { aspect-ratio: auto; min-height: 20rem; }
+}
+
+#whiteboard button {
+    padding: 0.5rem 1rem;
+    border: 1px solid var(--wb-border);
+    border-radius: 8px;
+    background: var(--wb-bg);
+    color: var(--wb-fg);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#whiteboard button:hover {
+    border-color: var(--wb-accent);
+}
+
+#whiteboard button.wb-primary {
+    border-color: var(--accent-strong, #a8005f);
+    background: var(--accent-strong, #a8005f);
+    color: var(--bg, #fff);
+}
+
+.wb-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.wb-status {
+    display: flex;
+    flex: 1 1 14rem;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--wb-muted);
+}
+
+@media (max-width: 36rem) {
+    .wb-status { flex-basis: 100%; }
+}
+
+.wb-swatch {
+    flex: none;
+    width: 0.9rem;
+    height: 0.9rem;
+    border-radius: 50%;
+}
+
+.wb-main,
+.wb-side {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 1rem;
+}
+
+.wb-share {
+    display: grid;
+    justify-items: center;
+    gap: 0.75rem;
+    font-size: 0.9rem;
+    line-height: 1.45;
+}
+
+.wb-share svg {
+    width: 11rem;
+    height: 11rem;
+    border: 1px solid var(--wb-border);
+    border-radius: 6px;
+    background: #fff;
+}
+
+.wb-panel {
+    padding: 0.8rem 1rem;
+    border: 1px solid var(--wb-border);
+    border-radius: 10px;
+    background: var(--wb-bg);
+}
+
+.wb-panel strong {
+    display: block;
+    margin-bottom: 0.4rem;
+}
+
+.wb-panel ul {
+    height: 6.4rem;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    list-style: none;
+    font: 0.82rem/1.55 "JetBrains Mono", ui-monospace, monospace;
+}
+
+.wb-panel li {
+    display: flex;
+    gap: 0.6rem;
+    margin: 0;
+}
+
+.wb-panel li span:last-child {
+    margin-left: auto;
+    color: var(--wb-muted);
+}
+
+.wb-sent { color: var(--wb-accent); }
+.wb-received { color: var(--wb-muted); }

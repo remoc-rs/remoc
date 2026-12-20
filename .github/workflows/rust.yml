@@ -26,10 +26,12 @@ jobs:
         run: |
           cargo fmt --all --manifest-path examples/channels/Cargo.toml -- --check
           cargo fmt --all --manifest-path examples/daemon/Cargo.toml -- --check
+          cargo fmt --all --manifest-path examples/iroh/Cargo.toml -- --check
           cargo fmt --all --manifest-path examples/rtc/Cargo.toml -- --check
           cargo fmt --all --manifest-path examples/rtc-web/Cargo.toml -- --check
           cargo fmt --all --manifest-path examples/transports/Cargo.toml -- --check
           cargo fmt --all --manifest-path examples/transports-web/Cargo.toml -- --check
+          cargo fmt --all --manifest-path examples/whiteboard/Cargo.toml -- --check
 
       - name: Run cargo fmt for benchmarks
         run: |
@@ -88,12 +90,14 @@ jobs:
           workspaces: |
             .
             examples/channels
+            examples/iroh
             examples/rtc
             examples/transports
 
       - name: Build examples
         run: |
           cargo build --manifest-path examples/channels/Cargo.toml --workspace
+          cargo build --manifest-path examples/iroh/Cargo.toml
           cargo build --manifest-path examples/rtc/Cargo.toml --workspace
           cargo build --manifest-path examples/transports/Cargo.toml
 
@@ -193,6 +197,36 @@ jobs:
       # which embeds the generated JavaScript and WebAssembly files.
       - name: Build web RTC example
         run: ./examples/rtc-web/build.sh
+
+  build-example-whiteboard:
+    name: Build whiteboard example
+    needs: [msrv]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+
+      - name: Install WebAssembly target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        uses: baptiste0928/cargo-install@v3
+        with:
+          crate: wasm-pack
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            examples/whiteboard
+
+      - name: Test sharing of whiteboard
+        run: cargo test --manifest-path examples/whiteboard/Cargo.toml
+
+      - name: Build whiteboard example
+        run: ./examples/whiteboard/build.sh
 
   build-benchmarks:
     name: Build benchmarks

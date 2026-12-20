@@ -1,0 +1,12 @@
+[package]
+name = "remoc-iroh-example"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+remoc = { path = "../../remoc" }
+
+iroh = "1"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "time"] }

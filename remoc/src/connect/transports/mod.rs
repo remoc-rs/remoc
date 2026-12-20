@@ -18,6 +18,9 @@
 //! [Rust IPC over Unix sockets and child-process pipes](https://remoc.rs/ipc.html)
 //! explains how to use these transports for daemon clients and parent-child RPC.
 //!
+//! To connect two peers that are both behind NAT, see [iroh], which dials the other
+//! endpoint by its public key.
+//!
 //! If the underlying network is unreliable, see [aggligator], which keeps a Remoc
 //! connection alive across link failures.
 //!
@@ -144,6 +147,50 @@ pub mod tls {}
 #[doc = include_str!("quic_server.rs")]
 #[doc = "```"]
 pub mod quic {}
+
+/// Peer-to-peer connections, using [iroh](https://docs.rs/iroh).
+///
+/// With iroh an endpoint is identified by its public key, and that is all you need to
+/// connect to it. Neither a fixed IP address nor an open port nor a certificate is required.
+/// iroh attempts to establish a direct connection between both peers, even if they are
+/// behind NAT, and falls back to a relay server if this is not possible.
+/// The connection is encrypted between the peers in both cases.
+///
+/// A connection of iroh is a QUIC connection. Thus, as for [QUIC](quic), the two halves of
+/// a stream are handed to [Connect::io](super::Connect::io) unchanged.
+/// Client and server only differ in who establishes the connection. Afterwards, both can
+/// provide [remote objects](crate::rtc) to each other and call them.
+///
+/// Anyone who knows the public key of the server can connect to it. The server can obtain
+/// the verified public key of the client from the connection, as shown below, and use it to
+/// decide whether to accept the client.
+///
+/// The examples use the address lookup and the public relay servers provided by the
+/// developers of iroh. The public relay servers are intended for development and testing,
+/// so you should configure your own for production use.
+///
+/// # Client
+///
+/// Take care to keep the iroh endpoint, since dropping it aborts all of its connections.
+#[doc = "```ignore"]
+#[doc = include_str!("iroh_client.rs")]
+#[doc = "```"]
+///
+/// # Server
+#[doc = "```ignore"]
+#[doc = include_str!("iroh_server.rs")]
+#[doc = "```"]
+///
+/// # Web browser
+///
+/// iroh can also be used within a web browser, so that two browsers can be connected to each
+/// other. All connections go through a relay server in this case.
+///
+/// For that, disable the default features of iroh and enable its `tls-ring` feature.
+/// Furthermore, enable the `js` feature of Remoc and spawn the connection
+/// using [wasm_bindgen_futures::spawn_local](https://docs.rs/wasm-bindgen-futures/latest/wasm_bindgen_futures/fn.spawn_local.html)
+/// instead of `tokio::spawn`.
+pub mod iroh {}
 
 /// WebSocket, using [tokio-tungstenite](https://docs.rs/tokio-tungstenite),
 /// [axum](https://docs.rs/axum) or [websocket-web](https://docs.rs/websocket-web).

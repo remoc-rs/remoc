@@ -17,6 +17,12 @@ pub struct MyInitialRsp {}
 #[path = "../../../remoc/src/connect/transports/aggligator.rs"]
 pub mod aggligator;
 
+#[path = "../../../remoc/src/connect/transports/iroh_client.rs"]
+pub mod iroh_client;
+
+#[path = "../../../remoc/src/connect/transports/iroh_server.rs"]
+pub mod iroh_server;
+
 #[cfg(windows)]
 #[path = "../../../remoc/src/connect/transports/named_pipe.rs"]
 pub mod named_pipe;

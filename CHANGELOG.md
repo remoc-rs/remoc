@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for more accurate memory accounting
 - chmux: `Cfg::legacy_credit_accounting` chooses whether to accept remote endpoints with
   less accurate credit accounting
+- transport examples: peer-to-peer connections using iroh
 ### Fixed
 - chmux: fix sending of empty port data messages in a loop
 - chmux: fix unbounded memory use due to requests for received reports

@@ -129,8 +129,10 @@ impl<TransportSinkError, TransportStreamError> From<base::ConnectError>
 /// The maximum packet size can be limited, see [the configuration](crate::Cfg) for that.
 ///
 /// [TCP] is an example of an underlying transport that is suitable.
-/// But there are many more candidates, for example, [UNIX domain sockets],
-/// [pipes between processes], [serial links], [Bluetooth L2CAP streams], etc.
+/// But there are many more candidates, for example, [TLS], [QUIC], [WebSockets],
+/// [peer-to-peer connections], [UNIX domain sockets], [pipes between processes],
+/// [serial links], [Bluetooth L2CAP streams], etc.
+/// See the [transports module](transports) for worked examples.
 ///
 /// The [connect functions](Connect) are used to establish a
 /// [base channel connection](crate::rch::base) over a physical transport.
@@ -142,11 +144,15 @@ impl<TransportSinkError, TransportStreamError> From<base::ConnectError>
 /// [Stream]: futures::Stream
 /// [AsyncRead]: tokio::io::AsyncRead
 /// [AsyncWrite]: tokio::io::AsyncWrite
-/// [TCP]: https://docs.rs/tokio/1.12.0/tokio/net/struct.TcpStream.html
-/// [UNIX domain sockets]: https://docs.rs/tokio/1.12.0/tokio/net/struct.UnixStream.html
-/// [pipes between processes]: https://docs.rs/tokio/1.12.0/tokio/process/struct.Child.html
-/// [serial links]: https://docs.rs/tokio-serial/5.4.1/tokio_serial/
-/// [Bluetooth L2CAP streams]: https://docs.rs/bluer/0.10.4/bluer/l2cap/struct.Stream.html
+/// [TCP]: transports::tcp
+/// [TLS]: transports::tls
+/// [QUIC]: transports::quic
+/// [WebSockets]: transports::websocket
+/// [peer-to-peer connections]: transports::iroh
+/// [UNIX domain sockets]: transports::unix
+/// [pipes between processes]: transports::process
+/// [serial links]: https://docs.rs/tokio-serial
+/// [Bluetooth L2CAP streams]: https://docs.rs/bluer/latest/bluer/l2cap/struct.Stream.html
 ///
 /// # Convenience functions
 ///

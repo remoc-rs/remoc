@@ -15,7 +15,8 @@ Over a [single underlying transport], such as TCP or TLS, it provides:
 Remoc is written in [100% safe Rust], builds upon [Tokio], and uses [Serde]
 with the compact, forward- and backward-compatible [Postbag] binary codec.
 Remoc does not depend on any particular [transport type], so it serves for
-inter-process communication over a Unix socket or pipe as well as over the network.
+inter-process communication over a Unix socket or pipe as well as over the network,
+including peer-to-peer connections using [iroh].
 
 See [**remoc.rs**](https://remoc.rs/) for an illustrated overview,
 [benchmarks](https://remoc.rs/benchmarks.html), [examples](https://remoc.rs/examples/rtc.html),
@@ -38,6 +39,7 @@ and an [RPC library comparison](https://remoc.rs/comparison.html).
 [Serde]: https://serde.rs
 [Postbag]: https://crates.io/crates/postbag
 [transport type]: https://docs.rs/remoc/latest/remoc/transports/index.html
+[iroh]: https://docs.rs/remoc/latest/remoc/transports/iroh/index.html
 
 [![website](https://img.shields.io/badge/website-remoc.rs-blue)](https://remoc.rs)
 [![crates.io page](https://img.shields.io/crates/v/remoc)](https://crates.io/crates/remoc)
@@ -55,7 +57,7 @@ Remoc extends this programming model to distributed systems by providing
 
 For that it uses Serde and the [Postbag] binary codec to serialize
 and deserialize data as it is transmitted over an underlying transport, which
-might be a [TCP network connection], a [QUIC stream], a [WebSocket], a [Unix socket],
+might be a [TCP network connection], a [QUIC stream], an [iroh connection], a [WebSocket], a [Unix socket],
 a [child-process pipe], or even a [serial link]. Postbag is designed for protocol evolution, allowing many changes
 to message types without requiring both endpoints to be upgraded at once.
 
@@ -99,6 +101,7 @@ dependent calls without waiting for each intermediate response.
 
 [TCP network connection]: https://docs.rs/remoc/latest/remoc/transports/tcp/index.html
 [QUIC stream]: https://docs.rs/remoc/latest/remoc/transports/quic/index.html
+[iroh connection]: https://docs.rs/remoc/latest/remoc/transports/iroh/index.html
 [WebSocket]: https://docs.rs/remoc/latest/remoc/transports/websocket/index.html
 [Unix socket]: https://docs.rs/remoc/latest/remoc/transports/unix/index.html
 [child-process pipe]: https://docs.rs/remoc/latest/remoc/transports/process/index.html
@@ -202,7 +205,7 @@ to [`Connect::framed`].
 Both hand you a base channel, over which all further channels and remote objects
 are exchanged.
 
-The [transports] module contains worked examples for TCP, TLS, QUIC, WebSocket,
+The [transports] module contains worked examples for TCP, TLS, QUIC, iroh, WebSocket,
 Unix domain sockets, Windows named pipes, pipes to a child process and aggregated,
 failure-resilient links.
 For daemon and parent-child applications, see

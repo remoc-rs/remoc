@@ -24,7 +24,8 @@
 //! Remoc is written in 100% safe Rust, builds upon [Tokio], and uses [Serde]
 //! with the compact, forward- and backward-compatible [Postbag] binary codec.
 //! Remoc does not depend on any particular [transport type], so it serves for
-//! inter-process communication over a Unix socket or pipe as well as over the network.
+//! inter-process communication over a Unix socket or pipe as well as over the network,
+//! including peer-to-peer connections using [iroh].
 //!
 //! See [**remoc.rs**](https://remoc.rs/) for an illustrated overview,
 //! [benchmarks](https://remoc.rs/benchmarks.html), [examples](https://remoc.rs/examples/rtc.html),
@@ -42,6 +43,7 @@
 //! [Serde]: serde
 //! [Postbag]: codec::Postbag
 //! [transport type]: transports
+//! [iroh]: transports::iroh
 //! [remotely observable collections]: robs
 //!
 //! # Introduction
@@ -55,8 +57,9 @@
 //!
 //! For that it uses Serde and the [Postbag] binary codec to
 //! serialize and deserialize data as it is transmitted over an underlying
-//! transport, which might be a [TCP network connection], a [QUIC stream], a
-//! [WebSocket], a [Unix socket], a [child-process pipe], or even a [serial link].
+//! transport, which might be a [TCP network connection], a [QUIC stream], an
+//! [iroh connection], a [WebSocket], a [Unix socket], a [child-process pipe], or even
+//! a [serial link].
 //! Postbag is designed for protocol evolution, allowing many changes to message
 //! types without requiring both endpoints to be upgraded at once.
 //!
@@ -106,6 +109,7 @@ while let Some(i) = seq_rx.recv().await.unwrap() {
 //!
 //! [TCP network connection]: transports::tcp
 //! [QUIC stream]: transports::quic
+//! [iroh connection]: transports::iroh
 //! [WebSocket]: transports::websocket
 //! [Unix socket]: transports::unix
 //! [child-process pipe]: transports::process
@@ -179,7 +183,7 @@ while let Some(i) = seq_rx.recv().await.unwrap() {
 //! [ConnectExt::provide] and [ConnectExt::consume] establish the connection, transfer that
 //! value and spawn the connection dispatcher for you.
 //!
-//! The [transports] module contains worked examples for TCP, TLS, QUIC, WebSocket,
+//! The [transports] module contains worked examples for TCP, TLS, QUIC, iroh, WebSocket,
 //! Unix domain sockets, Windows named pipes, pipes to a child process and aggregated,
 //! failure-resilient links.
 //! For daemon and parent-child applications, see
@@ -461,7 +465,7 @@ async fn use_counter(mut counter: CounterClient) -> Result<(), CallError> {
 //!
 //! ## Transports
 //!
-//! Browse the [transports module](transports) for adaptable TCP, TLS, QUIC, WebSocket,
+//! Browse the [transports module](transports) for adaptable TCP, TLS, QUIC, iroh, WebSocket,
 //! Unix domain socket, Windows named pipe and child-process examples, including a
 //! resilient, reconnecting transport for unreliable networks.
 //!

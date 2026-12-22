@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CounterServerShared::<_, codec::Json>::new(obj)`.
 
 ### Fixed
+- rtc: remote traits can have bounds directly on their generic parameters, for example
+  `trait Store<T: RemoteSend>`, as well as const generic parameters and parameter defaults
 - chmux: fix sending of empty port data messages in a loop
 - chmux: fix unbounded memory use due to requests for received reports
 - chmux: fix unbounded memory use due to empty port data messages

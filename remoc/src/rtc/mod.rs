@@ -499,7 +499,7 @@ pub const DEFAULT_PARALLELISM: usize = 32;
 ///
 /// # Generics, associated types and lifetimes
 ///
-/// The trait may be generic with constraints on the generic arguments.
+/// The trait may be generic over types and constants, with constraints on the generic arguments.
 /// You will probably need to constrain them on [RemoteSend].
 /// Method definitions within the remote trait may use generic arguments from the trait
 /// definition, but must not introduce generic arguments in the method definition.

@@ -13,6 +13,7 @@ mod default_codec;
 mod disconnect;
 mod errors;
 mod generics;
+mod generics_inline;
 mod generics_non_clone;
 mod monitor;
 mod monitor_log;

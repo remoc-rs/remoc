@@ -8,6 +8,7 @@ use syn::{
     TypeParam, TypeParamBound, Visibility, WhereClause, WherePredicate, braced,
     meta::ParseNestedMeta,
     parse::{Parse, ParseStream},
+    parse_quote,
     punctuated::Punctuated,
     token,
 };
@@ -405,30 +406,65 @@ impl TraitDef {
         }
     }
 
-    /// Generic parameters for the versioning macro, which expects const generic
-    /// parameters to follow the type generic parameters, separated by a semicolon.
+    /// Generic parameters for the versioning macro, as declarations and arguments.
+    ///
+    /// The bounds must be specified in the where clause passed to the versioning macro.
     fn versioned_generics(ty_generics: &Generics) -> TokenStream {
-        let mut ty_params = Vec::new();
-        let mut const_params = Vec::new();
+        let (mut decls, mut args) = (Vec::new(), Vec::new());
         for p in &ty_generics.params {
             match p {
                 GenericParam::Type(tp) => {
                     let id = &tp.ident;
-                    ty_params.push(quote! { #id });
+                    decls.push(quote! { #id });
+                    args.push(quote! { #id });
                 }
                 GenericParam::Const(cp) => {
                     let (id, ty) = (&cp.ident, &cp.ty);
-                    const_params.push(quote! { const #id: #ty });
+                    decls.push(quote! { const #id: #ty });
+                    args.push(quote! { #id });
                 }
                 GenericParam::Lifetime(_) => (),
             }
         }
-        let consts = if const_params.is_empty() {
-            quote! {}
-        } else {
-            quote! { ; #( #const_params ),* }
-        };
-        quote! { < #( #ty_params ),* #consts > }
+        quote! { generics { decls = [ #( #decls, )* ] args = [ #( #args, )* ] } }
+    }
+
+    /// The generics of the trait in the form used by the generated types.
+    ///
+    /// Bounds of the type parameters are moved into the where clause, so that they are
+    /// treated the same no matter where they have been specified.
+    /// The defaults of the parameters are only kept if `with_defaults` is true.
+    fn normalized_generics(&self, with_defaults: bool) -> Generics {
+        let mut generics = self.generics.clone();
+
+        let mut predicates: Vec<WherePredicate> = Vec::new();
+        for param in &mut generics.params {
+            match param {
+                GenericParam::Type(tp) => {
+                    let bounds = std::mem::take(&mut tp.bounds);
+                    tp.colon_token = None;
+                    if !bounds.is_empty() {
+                        let ident = &tp.ident;
+                        predicates.push(parse_quote! { #ident: #bounds });
+                    }
+                    if !with_defaults {
+                        tp.default = None;
+                    }
+                }
+                GenericParam::Const(cp) => {
+                    if !with_defaults {
+                        cp.default = None;
+                    }
+                }
+                GenericParam::Lifetime(_) => (),
+            }
+        }
+
+        if !predicates.is_empty() {
+            generics.make_where_clause().predicates.extend(predicates);
+        }
+
+        generics
     }
 
     /// Vanilla trait definition, without remote-specific attributes.
@@ -471,18 +507,17 @@ impl TraitDef {
     fn generics(&self, args: GenericsArgs) -> (Generics, Generics) {
         let ident = &self.ident;
 
-        let trait_generics = self.generics.clone();
+        let trait_args = Self::generics_to_args(&self.generics);
 
-        let mut ty_generics = self.generics.clone();
-        let idx = ty_generics
-            .params
-            .iter()
-            .enumerate()
-            .find_map(|(idx, p)| match p {
-                GenericParam::Const(_) => Some(idx),
-                _ => None,
-            })
-            .unwrap_or_else(|| ty_generics.params.len());
+        // Parameters with a default must not be followed by parameters without one.
+        let with_defaults = args.with_codec_default
+            && !args.with_target
+            && !(args.with_assoc_types && !self.assoc_types.is_empty());
+
+        let mut ty_generics = self.normalized_generics(with_defaults);
+        if args.with_target {
+            ty_generics.params.push(GenericParam::Type(format_ident!("Target").into()));
+        }
         if args.with_codec {
             let codec_param: TypeParam = syn::parse2(if args.with_codec_default {
                 quote! { Codec = ::remoc::codec::Default }
@@ -490,10 +525,7 @@ impl TraitDef {
                 quote! { Codec }
             })
             .unwrap();
-            ty_generics.params.insert(idx, GenericParam::Type(codec_param));
-        }
-        if args.with_target {
-            ty_generics.params.insert(idx, GenericParam::Type(format_ident!("Target").into()));
+            ty_generics.params.push(GenericParam::Type(codec_param));
         }
 
         // Insert associated types as bare type parameters (with their bounds
@@ -538,7 +570,7 @@ impl TraitDef {
         }
 
         if args.with_target {
-            let wc: WhereClause = syn::parse2(quote! { where Target: #ident #trait_generics }).unwrap();
+            let wc: WhereClause = syn::parse2(quote! { where Target: #ident #trait_args }).unwrap();
             impl_generics.make_where_clause().predicates.extend(wc.predicates.clone());
             // Server struct field types use `<Target as Trait>::Foo` projections
             // when the trait has associated types, so the struct definition
@@ -696,7 +728,8 @@ impl TraitDef {
         let (req_enum_impl, req_enum_ty, req_enum_where) = ty_generics.split_for_impl();
         let (req_value, req_ref, req_ref_mut) = self.request_enum_idents();
         let req_all = format_ident!("{}Req", &self.ident);
-        let ty_generics_list = &ty_generics.params;
+        let ty_params = ty_generics.type_params().map(|tp| &tp.ident);
+        let phantom_ty = quote! { ::std::marker::PhantomData<(#(#ty_params),*)> };
 
         let (ty_generics_codec_default, _) = self.generics(GenericsArgs {
             with_target: false,
@@ -765,9 +798,9 @@ impl TraitDef {
         quote! {
             #[doc = #req_doc_all]
             #vis type #req_all #ty_generics_codec_default = ::remoc::rtc::Req<
-                #req_value #ty_generics,
-                #req_ref #ty_generics,
-                #req_ref_mut #ty_generics,
+                #req_value #req_enum_ty,
+                #req_ref #req_enum_ty,
+                #req_ref_mut #req_enum_ty,
             >;
 
             #[doc = #req_doc_value]
@@ -780,7 +813,7 @@ impl TraitDef {
                 #value_entries
                 #[doc = #phantom_doc]
                 #[serde(skip)]
-                __Phantom (::std::marker::PhantomData<(#ty_generics_list)>)
+                __Phantom (#phantom_ty)
             }
 
             impl #impl_generics_impl #req_value #impl_generics_ty #impl_generics_where {
@@ -832,7 +865,7 @@ impl TraitDef {
                 #ref_entries
                 #[doc = #phantom_doc]
                 #[serde(skip)]
-                __Phantom (::std::marker::PhantomData<(#ty_generics_list)>)
+                __Phantom (#phantom_ty)
             }
 
             impl #impl_generics_impl #req_ref #impl_generics_ty #impl_generics_where {
@@ -884,7 +917,7 @@ impl TraitDef {
                 #ref_mut_entries
                 #[doc = #phantom_doc]
                 #[serde(skip)]
-                __Phantom (::std::marker::PhantomData<(#ty_generics_list)>)
+                __Phantom (#phantom_ty)
             }
 
             impl #impl_generics_impl #req_ref_mut #impl_generics_ty #impl_generics_where {
@@ -2030,7 +2063,8 @@ impl TraitDef {
 
     /// The client proxy.
     pub fn client(&self) -> TokenStream {
-        let Self { vis, ident, attrs, generics, .. } = self;
+        let Self { vis, ident, attrs, .. } = self;
+        let trait_args = Self::generics_to_args(&self.generics);
         let attrs = attribute_tokens(attrs);
         let client_ident = self.client_ident();
         let client_ident_str = client_ident.to_string();
@@ -2291,7 +2325,7 @@ impl TraitDef {
             }
 
             #async_trait
-            impl #impl_generics_impl #ident #generics for #client_ident #impl_generics_ty #impl_generics_where {
+            impl #impl_generics_impl #ident #trait_args for #client_ident #impl_generics_ty #impl_generics_where {
                 #assoc_impl_items
                 #methods
             }

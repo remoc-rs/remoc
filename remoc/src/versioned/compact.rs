@@ -122,6 +122,29 @@ macro_rules! impl_struct {
         }
     };
 
+    // Generic parameters in any order, as used by the remote trait macro.
+    (
+        $name:ident generics { decls = [$($generic_decls:tt)*] args = [$($generic_args:tt)*] },
+        fields { $($fields:tt)* }
+        $( default { $( $dfield:ident $(= $dinit:expr)? ),* $(,)? } )?
+        $( where $($wc:tt)* )?
+    ) => {
+        $crate::impl_struct! { @munch
+            name = [$name]
+            generic_decls = [$($generic_decls)*]
+            generic_args = [$($generic_args)*]
+            where_clause = [ $( where $($wc)* )? ]
+            defaults = [ $( $( $dfield = $crate::impl_struct!(@default $($dinit)?) , )* )? ]
+            rest = [ $($fields)* ]
+            current_ref_fields = []
+            current_fields = []
+            old_ref_fields = []
+            old_fields = []
+            mapped = []
+            old_extra_init = []
+        }
+    };
+
     // All fields consumed: emit the representations and the implementations.
     (@munch
         name = [$name:ident]

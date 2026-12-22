@@ -4,12 +4,10 @@ All notable changes to Remoc will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.20.11 -
+## 0.20.11 - 2026-12-22
 ### Added
-- chmux: optional acknowledged handshake, enabled by `Cfg::acknowledged_handshake`
 - codec: added the XML codec, enabled by the `codec-xml` crate feature
-- chmux: item credits: each item received on a port costs credits in addition to its size
-  for more accurate memory accounting
+- chmux: optional acknowledged handshake, enabled by `Cfg::acknowledged_handshake`
 - chmux: `Cfg::legacy_credit_accounting` chooses whether to accept remote endpoints with
   less accurate credit accounting
 - transport examples: peer-to-peer connections using iroh
@@ -19,10 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CounterServerShared::new(obj)` now uses the default codec. If you are using another codec
   and the compiler has inferred it so far, specify it explicitly, for example
   `CounterServerShared::<_, codec::Json>::new(obj)`.
-
-### Fixed
 - rtc: remote traits can have bounds directly on their generic parameters, for example
   `trait Store<T: RemoteSend>`, as well as const generic parameters and parameter defaults
+- chmux: item credits: each item received on a port costs credits in addition to its size
+  for more accurate memory accounting
+
+### Fixed
 - chmux: fix sending of empty port data messages in a loop
 - chmux: fix unbounded memory use due to requests for received reports
 - chmux: fix unbounded memory use due to empty port data messages

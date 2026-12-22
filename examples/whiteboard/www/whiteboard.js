@@ -29,7 +29,7 @@ root.innerHTML = `
         </div>
     </div>
     <div class="wb-side">
-        <div class="wb-share" hidden>
+        <div class="wb-invite" hidden>
             <svg role="img" aria-label="QR code of the link"><path fill="#000"/></svg>
             <p>Scan the code with your phone or open the link in another browser.
                 Anyone who has the link can join while this tab is open, for up to one hour.</p>
@@ -215,7 +215,7 @@ function end(message) {
     cursors.forEach((dot) => dot.remove());
     cursors.clear();
     find(".wb-bar").hidden = true;
-    find(".wb-share").hidden = true;
+    find(".wb-invite").hidden = true;
     cover(message, "Start a new whiteboard");
 }
 
@@ -256,9 +256,9 @@ function show(wasm, hosting) {
         const link = new URL(location.href);
         link.hash = PREFIX + board.address;
         const [size, path] = wasm.qrCode(link.href);
-        find(".wb-share").hidden = false;
-        find(".wb-share svg").setAttribute("viewBox", `-3 -3 ${size + 6} ${size + 6}`);
-        find(".wb-share path").setAttribute("d", path);
+        find(".wb-invite").hidden = false;
+        find(".wb-invite svg").setAttribute("viewBox", `-3 -3 ${size + 6} ${size + 6}`);
+        find(".wb-invite path").setAttribute("d", path);
         byId("copy").onclick = async () => {
             await navigator.clipboard.writeText(link.href);
             byId("copy").textContent = "Copied";

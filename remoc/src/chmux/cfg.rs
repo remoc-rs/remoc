@@ -146,6 +146,9 @@ pub struct Cfg {
     /// failed. Transports that never contain messages of a previous connection, such as
     /// a new TCP connection, do not need it.
     ///
+    /// The remote endpoint must be running Remoc 0.20.11 or later, but does not need to
+    /// enable this option itself.
+    ///
     /// By default this is disabled.
     pub acknowledged_handshake: bool,
     /// Credit accounting with a remote endpoint that does not support item credits.

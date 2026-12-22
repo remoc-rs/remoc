@@ -167,7 +167,8 @@
     gap: 1rem;
 }
 
-.wb-share {
+/* Not called "share", since ad blockers hide elements with such class names. */
+.wb-invite {
     display: grid;
     justify-items: center;
     gap: 0.75rem;
@@ -175,7 +176,7 @@
     line-height: 1.45;
 }
 
-.wb-share svg {
+.wb-invite svg {
     width: 11rem;
     height: 11rem;
     border: 1px solid var(--wb-border);

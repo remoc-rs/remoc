@@ -481,13 +481,13 @@ macro_rules! impl_serde {
             struct PlainRef<'transport, $($generic_decls)*>(&'transport $name<$($generic_args)*>)
             $($wc)*;
 
-            impl<'transport, $($generic_decls)*> ::serde::Serialize
+            impl<'transport, $($generic_decls)*> $crate::_serde::Serialize
                 for PlainRef<'transport, $($generic_args)*>
             $($wc)*
             {
                 fn serialize<Ser>(&self, serializer: Ser) -> ::std::result::Result<Ser::Ok, Ser::Error>
                 where
-                    Ser: ::serde::Serializer,
+                    Ser: $crate::_serde::Serializer,
                 {
                     $crate::versioned::serialize(self.0, serializer)
                 }
@@ -497,12 +497,12 @@ macro_rules! impl_serde {
             struct Plain<$($generic_decls)*>($name<$($generic_args)*>)
             $($wc)*;
 
-            impl<'de, $($generic_decls)*> ::serde::Deserialize<'de> for Plain<$($generic_args)*>
+            impl<'de, $($generic_decls)*> $crate::_serde::Deserialize<'de> for Plain<$($generic_args)*>
             $($wc)*
             {
                 fn deserialize<De>(deserializer: De) -> ::std::result::Result<Self, De::Error>
                 where
-                    De: ::serde::Deserializer<'de>,
+                    De: $crate::_serde::Deserializer<'de>,
                 {
                     ::std::result::Result::Ok(Plain($crate::versioned::deserialize(deserializer)?))
                 }
@@ -517,37 +517,37 @@ macro_rules! impl_serde {
             {
                 fn recover<E>(_err: E) -> ::std::result::Result<Plain<$($generic_args)*>, E>
                 where
-                    E: ::serde::de::Error,
+                    E: $crate::_serde::de::Error,
                 {
                     ::std::result::Result::Ok(Plain($($recover)+))
                 }
             }
 
-            impl<$($generic_decls)*> ::serde::Serialize for $name<$($generic_args)*>
+            impl<$($generic_decls)*> $crate::_serde::Serialize for $name<$($generic_args)*>
             $($wc)*
             {
                 fn serialize<Ser>(&self, serializer: Ser) -> ::std::result::Result<Ser::Ok, Ser::Error>
                 where
-                    Ser: ::serde::Serializer,
+                    Ser: $crate::_serde::Serializer,
                 {
                     let value = $crate::codec::recoverable::Recoverable::<_, Fallback>::new(
                         PlainRef(self)
                     );
-                    ::serde::Serialize::serialize(&value, serializer)
+                    $crate::_serde::Serialize::serialize(&value, serializer)
                 }
             }
 
-            impl<'de, $($generic_decls)*> ::serde::Deserialize<'de> for $name<$($generic_args)*>
+            impl<'de, $($generic_decls)*> $crate::_serde::Deserialize<'de> for $name<$($generic_args)*>
             $($wc)*
             {
                 fn deserialize<De>(deserializer: De) -> ::std::result::Result<Self, De::Error>
                 where
-                    De: ::serde::Deserializer<'de>,
+                    De: $crate::_serde::Deserializer<'de>,
                 {
                     type Wrapped<$($generic_decls)*> = $crate::codec::recoverable::Recoverable<
                         Plain<$($generic_args)*>, Fallback
                     >;
-                    let value = <Wrapped<$($generic_args)*> as ::serde::Deserialize>::deserialize(
+                    let value = <Wrapped<$($generic_args)*> as $crate::_serde::Deserialize>::deserialize(
                         deserializer
                     )?;
                     ::std::result::Result::Ok(
@@ -564,23 +564,23 @@ macro_rules! impl_serde {
         generic_args = [$($generic_args:tt)*]
         where_clause = [$($wc:tt)*]
     ) => {
-        impl<$($generic_decls)*> ::serde::Serialize for $name<$($generic_args)*>
+        impl<$($generic_decls)*> $crate::_serde::Serialize for $name<$($generic_args)*>
         $($wc)*
         {
             fn serialize<Ser>(&self, serializer: Ser) -> ::std::result::Result<Ser::Ok, Ser::Error>
             where
-                Ser: ::serde::Serializer,
+                Ser: $crate::_serde::Serializer,
             {
                 $crate::versioned::serialize(self, serializer)
             }
         }
 
-        impl<'de, $($generic_decls)*> ::serde::Deserialize<'de> for $name<$($generic_args)*>
+        impl<'de, $($generic_decls)*> $crate::_serde::Deserialize<'de> for $name<$($generic_args)*>
         $($wc)*
         {
             fn deserialize<De>(deserializer: De) -> ::std::result::Result<Self, De::Error>
             where
-                De: ::serde::Deserializer<'de>,
+                De: $crate::_serde::Deserializer<'de>,
             {
                 $crate::versioned::deserialize(deserializer)
             }

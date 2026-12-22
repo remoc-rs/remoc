@@ -513,10 +513,13 @@ pub mod robs;
 #[cfg(feature = "rtc")]
 pub mod rtc;
 
-// Re-export serde for remoc_macro used by rtc.
+// Re-export serde for macros.
 #[doc(hidden)]
-#[cfg(feature = "rtc")]
+#[cfg(feature = "serde")]
 pub use serde as _serde;
+
+// Allows the versioning macros to refer to this crate as `::remoc` also when expanded within it.
+extern crate self as remoc;
 
 #[cfg(any(feature = "rfn", feature = "robj"))]
 mod provider;

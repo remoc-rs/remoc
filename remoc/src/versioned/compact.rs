@@ -163,7 +163,8 @@ macro_rules! impl_struct {
         const _: () = {
             /// Reference to current transported representation for serialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Serialize)]
+            #[derive($crate::_serde::Serialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             pub struct CurrentRef<'transport, $($generic_decls)*>
             $($wc)*
@@ -175,7 +176,8 @@ macro_rules! impl_struct {
 
             /// Current transported representation for deserialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Deserialize)]
+            #[derive($crate::_serde::Deserialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             pub struct Current<$($generic_decls)*>
             $($wc)*
@@ -185,7 +187,8 @@ macro_rules! impl_struct {
 
             /// Reference to old transported representation for serialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Serialize)]
+            #[derive($crate::_serde::Serialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             pub struct OldRef<'transport, $($generic_decls)*>
             $($wc)*
@@ -197,7 +200,8 @@ macro_rules! impl_struct {
 
             /// Old transported representation for deserialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Deserialize)]
+            #[derive($crate::_serde::Deserialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             pub struct Old<$($generic_decls)*>
             $($wc)*
@@ -296,14 +300,14 @@ macro_rules! impl_struct {
                 $($current_ref_fields)*
                 $(#[$fattr])*
                 #[serde(rename = $rename)]
-                #[serde(serialize_with = "postbag::compact::serialize")]
+                #[serde(serialize_with = "::remoc::codec::compact::serialize")]
                 $field: &'transport $fty,
             ]
             current_fields = [
                 $($current_fields)*
                 $(#[$fattr])*
                 #[serde(rename = $rename)]
-                #[serde(deserialize_with = "postbag::compact::deserialize")]
+                #[serde(deserialize_with = "::remoc::codec::compact::deserialize")]
                 $field: $fty,
             ]
             old_ref_fields = [ $($old_ref_fields)* $(#[$fattr])* $field: &'transport $fty, ]
@@ -478,7 +482,8 @@ macro_rules! impl_enum {
         const _: () = {
             /// Current transported representation.
             #[allow(private_interfaces)]
-            #[derive(::serde::Serialize, ::serde::Deserialize)]
+            #[derive($crate::_serde::Serialize, $crate::_serde::Deserialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             #[allow(clippy::enum_variant_names)]
             pub enum Current<$( $($gen ,)* $( $(const $cgen : $cty ,)* )? )?>
@@ -493,7 +498,8 @@ macro_rules! impl_enum {
 
             /// Old transported representation.
             #[allow(private_interfaces)]
-            #[derive(::serde::Serialize, ::serde::Deserialize)]
+            #[derive($crate::_serde::Serialize, $crate::_serde::Deserialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             #[allow(clippy::enum_variant_names)]
             pub enum Old<$( $($gen ,)* $( $(const $cgen : $cty ,)* )? )?>
@@ -611,7 +617,8 @@ macro_rules! impl_enum {
         const _: () = {
             /// Reference to current transported representation for serialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Serialize)]
+            #[derive($crate::_serde::Serialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             #[allow(clippy::enum_variant_names)]
             pub enum CurrentRef<'transport, $($generic_decls)*>
@@ -622,7 +629,8 @@ macro_rules! impl_enum {
 
             /// Current transported representation for deserialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Deserialize)]
+            #[derive($crate::_serde::Deserialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             #[allow(clippy::enum_variant_names)]
             pub enum Current<$($generic_decls)*>
@@ -633,7 +641,8 @@ macro_rules! impl_enum {
 
             /// Reference to old transported representation for serialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Serialize)]
+            #[derive($crate::_serde::Serialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             #[allow(clippy::enum_variant_names)]
             pub enum OldRef<'transport, $($generic_decls)*>
@@ -644,7 +653,8 @@ macro_rules! impl_enum {
 
             /// Old transported representation for deserialization.
             #[allow(private_interfaces)]
-            #[derive(::serde::Deserialize)]
+            #[derive($crate::_serde::Deserialize)]
+            #[serde(crate = "::remoc::_serde")]
             #[serde(bound = "")]
             #[allow(clippy::enum_variant_names)]
             pub enum Old<$($generic_decls)*>

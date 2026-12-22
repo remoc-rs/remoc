@@ -105,8 +105,12 @@ async fn confirm_after_tentative_accept() {
 
 /// Checks that the multiplexer connection still works by opening a new port.
 async fn assert_connection_alive(a_client: &chmux::Client, b_server: &mut chmux::Listener) {
-    let (mut a_tx, _a_rx) = timeout(LIMIT, a_client.connect_port()).await.unwrap().unwrap();
-    let (_b_tx, mut b_rx) = timeout(LIMIT, b_server.accept()).await.unwrap().unwrap().unwrap();
+    // Connect and accept concurrently, since the port is not pre-connected when earlier
+    // requests still hold all connect credits. Connecting then waits for the acceptance.
+    let (a_port, b_port) =
+        try_join(timeout(LIMIT, a_client.connect_port()), timeout(LIMIT, b_server.accept())).await.unwrap();
+    let (mut a_tx, _a_rx) = a_port.unwrap();
+    let (_b_tx, mut b_rx) = b_port.unwrap().unwrap();
     a_tx.send("still alive".into()).await.unwrap();
     assert_eq!(Vec::from(timeout(LIMIT, b_rx.recv()).await.unwrap().unwrap().unwrap()), b"still alive");
 }

@@ -1,7 +1,7 @@
 //! Method parsing and generation.
 
 use proc_macro2::{TokenStream, TokenTree};
-use quote::{TokenStreamExt, format_ident, quote};
+use quote::{TokenStreamExt, format_ident, quote, quote_spanned};
 use syn::{
     Attribute, Block, FnArg, GenericArgument, Generics, Ident, LitStr, Meta, Pat, PatType, Path, PathArguments,
     ReceiverKind, ReturnType, Stmt, Token, Type, TypeParamBound, braced, parenthesized,
@@ -696,10 +696,12 @@ impl TraitMethod {
             quote! { #[serde(rename = #FULL_RESPONDER_NAME)] }
         };
 
+        // Errors caused by a wrong return type are reported at the return type of the method.
+        let span = self.ret_ty.span();
         let responder_ty = if self.pipelinable {
-            quote! { ::remoc::rtc::PipelinableResponder<#ret_ty, Codec> }
+            quote_spanned! { span=> ::remoc::rtc::PipelinableResponder<#ret_ty, Codec> }
         } else {
-            quote! { ::remoc::rtc::Responder<#ret_ty, Codec> }
+            quote_spanned! { span=> ::remoc::rtc::Responder<#ret_ty, Codec> }
         };
 
         let mut entries = quote! {

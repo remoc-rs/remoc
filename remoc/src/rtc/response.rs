@@ -30,6 +30,11 @@ pub type TransportedResponse<R> = <R as Response>::Compact;
 
 /// A method return type, which is always a `Result<T, E>`.
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be returned by a remote method",
+    label = "remote methods must return `Result<T, E>`",
+    note = "the error type `E` must implement `From<remoc::rtc::CallError>`, for example `Result<T, CallError>`"
+)]
 pub trait Response: Sized {
     /// The type the value is transferred as.
     type Compact: From<Self> + Into<Self>;

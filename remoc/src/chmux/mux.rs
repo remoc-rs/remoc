@@ -103,6 +103,11 @@ enum PortState {
         /// Credit for pre-connecting port, that is held until a accept/reject response
         /// has been received.
         pre_connect_credit: Option<ConnectReqCredit>,
+        /// The port is pre-connected and its request has not been passed to the transport yet.
+        ///
+        /// Until then high priority messages would overtake the request and reach the
+        /// remote endpoint before it knows the port.
+        pre_connect_unsent: bool,
     },
 }
 
@@ -279,13 +284,37 @@ impl TransportMsg {
     }
 }
 
+/// Event reported to the multiplexer event loop once a message has been passed to the transport.
+///
+/// From then on no other message can overtake that message.
+#[derive(Debug)]
+enum SentEvt {
+    /// The request of a pre-connected port has been sent.
+    PreConnect {
+        /// Local port.
+        local_port: SidePort,
+    },
+}
+
 /// Request to message sender.
 #[derive(Debug)]
 enum SendReq {
     /// Send message.
-    Feed(TransportMsg),
+    Feed {
+        /// Message.
+        msg: TransportMsg,
+        /// Events to report once the message has been passed to the transport.
+        sent_evts: Vec<SentEvt>,
+    },
     /// Flush send queue.
     Flush(Option<oneshot::Sender<()>>),
+}
+
+impl SendReq {
+    /// Send message.
+    fn feed(msg: TransportMsg) -> Self {
+        Self::Feed { msg, sent_evts: Vec::new() }
+    }
 }
 
 /// Channel multiplexer.
@@ -345,7 +374,7 @@ pub struct ChMux<TransportSink, TransportStream> {
     receive_credit_monitor: Arc<GlobalCreditMonitor>,
     /// Last received global send credit report from remote endpoint.
     remote_credits_report: GlobalCreditsReport,
-    /// Ports that currently request inhibitation of global credit usage.
+    /// Ports that may need to tell the remote endpoint to stop using global credits.
     outstanding_inhibit_global_credit_usage_ports: BTreeSet<SidePort>,
     /// Port pool for handling pre-connected open port requests.
     pre_connect_port_pool: VecDeque<ReservedPort>,
@@ -675,6 +704,7 @@ where
         );
         let (pre_connected_tx, pre_connected_rx) =
             pre_connect_credit.as_ref().map(|_| watch::channel(PreConnectState::PreConnected)).unzip();
+        let pre_connect_unsent = pre_connect_credit.is_some();
 
         let hangup_notify = Arc::new(std::sync::Mutex::new(Some(Vec::new())));
         let hangup_recved = Arc::new(AtomicBool::new(false));
@@ -696,6 +726,7 @@ where
                 report_processed: VecDeque::new(),
                 pre_connected_tx,
                 pre_connect_credit,
+                pre_connect_unsent,
             },
         ) {
             panic!(
@@ -778,7 +809,8 @@ where
     /// Automatically sends pings if no data is to be transmitted.
     async fn send_task(
         mut sink: &mut TransportSink, ping_interval: Option<Duration>, flush_interval: Option<Duration>,
-        mut rx: mpsc::Receiver<SendReq>, mut high_priority_rx: mpsc::Receiver<SendReq>, varint: bool,
+        mut rx: mpsc::Receiver<SendReq>, mut high_priority_rx: mpsc::Receiver<SendReq>,
+        sent_evt_tx: mpsc::UnboundedSender<SentEvt>, varint: bool,
     ) -> Result<(), ChMuxError<TransportSinkError, TransportStreamError>> {
         async fn sleep_opt(duration: Option<Duration>) {
             match duration {
@@ -816,12 +848,18 @@ where
             };
 
             match req_opt {
-                Some(SendReq::Feed(goodbye_msg @ TransportMsg { msg: MultiplexMsg::Goodbye, .. })) => {
+                Some(SendReq::Feed {
+                    msg: goodbye_msg @ TransportMsg { msg: MultiplexMsg::Goodbye, .. },
+                    ..
+                }) => {
                     Self::feed_msg(goodbye_msg, sink, varint).await?;
                     break;
                 }
-                Some(SendReq::Feed(msg)) => {
+                Some(SendReq::Feed { msg, sent_evts }) => {
                     Self::feed_msg(msg, sink, varint).await?;
+                    for evt in sent_evts {
+                        let _ = sent_evt_tx.send(evt);
+                    }
                     next_ping.set(sleep_opt(ping_interval));
                     if !need_flush {
                         need_flush = true;
@@ -908,12 +946,14 @@ where
         // Create send over transport task.
         let (send_tx, send_rx) = mpsc::channel(self.local_cfg.transport_send_queue);
         let (high_priority_send_tx, high_priority_send_rx) = mpsc::channel(8);
+        let (sent_evt_tx, mut sent_evt_rx) = mpsc::unbounded_channel();
         let send_task = Self::send_task(
             &mut transport_sink,
             self.remote_cfg.connection_timeout.map(|d| d / 2),
             self.local_cfg.flush_interval,
             send_rx,
             high_priority_send_rx,
+            sent_evt_tx,
             varint,
         )
         .fuse();
@@ -948,7 +988,7 @@ where
                             receiver_dropped: false,
                             ..
                         }) = self.ports.get(&port)
-                            && receiver_credit_monitor.inhibiting_global_credit_usage(true)
+                            && receiver_credit_monitor.inhibit_global_credit_usage()
                         {
                             return Some((
                                 permit,
@@ -1047,6 +1087,12 @@ where
                 // Receive task failed.
                 Err(err) = &mut recv_task => return Err(err),
 
+                // Message has been passed to the transport.
+                //
+                // This must be handled before received messages, so that the response to a message
+                // is never handled before the event.
+                Some(evt) = sent_evt_rx.recv() => self.handle_sent_evt(evt),
+
                 // High priority local event occurred that requires sending a message.
                 Some((permit, event)) = next_high_priority_event => self.handle_event(permit, event).await?,
 
@@ -1061,15 +1107,31 @@ where
         Ok(())
     }
 
+    /// Handles that a message has been passed to the transport.
+    fn handle_sent_evt(&mut self, evt: SentEvt) {
+        match evt {
+            SentEvt::PreConnect { local_port } => {
+                if let Some(PortState::Connected { pre_connect_unsent, .. }) = self.ports.get_mut(&local_port) {
+                    *pre_connect_unsent = false;
+
+                    // Global credit usage may have been inhibited in the meantime.
+                    self.outstanding_inhibit_global_credit_usage_ports.insert(local_port);
+                }
+            }
+        }
+    }
+
     /// Handle local event that results in sending a message to the remote endpoint.
     #[tracing::instrument(level = "trace", skip_all, fields(event=?event))]
     async fn handle_event(
         &mut self, permit: Permit<'_, SendReq>, event: GlobalEvt,
     ) -> Result<(), ChMuxError<TransportSinkError, TransportStreamError>> {
-        let send_msg = |permit: Permit<'_, SendReq>, msg: MultiplexMsg| {
+        let send_msg_with_evts = |permit: Permit<'_, SendReq>, msg: MultiplexMsg, sent_evts: Vec<SentEvt>| {
             tracing::trace!(op = "send", msg =? msg);
-            permit.send(SendReq::Feed(TransportMsg::new(msg)))
+            permit.send(SendReq::Feed { msg: TransportMsg::new(msg), sent_evts })
         };
+        let send_msg =
+            |permit: Permit<'_, SendReq>, msg: MultiplexMsg| send_msg_with_evts(permit, msg, Vec::new());
 
         match event {
             // Process local connect request.
@@ -1078,10 +1140,12 @@ where
                     let PortReq { port, opts: PortReqOpts { id, pre_connect_credit, wait } } = port_req;
                     let port_num = *port;
 
+                    let mut sent_evts = Vec::new();
                     let pre_connect = match pre_connect_credit {
                         Some(pre_connect_credit) => {
                             let local_port = AllocatedSidePort::Local(port);
                             let remote_port = local_port.side_port();
+                            sent_evts.push(SentEvt::PreConnect { local_port: local_port.side_port() });
                             let (sender, receiver) = self.create_port(
                                 local_port,
                                 remote_port,
@@ -1101,7 +1165,11 @@ where
                     };
 
                     let id = self.remote_cfg.port_id.then_some(id);
-                    send_msg(permit, MultiplexMsg::OpenPort { client_port: port_num, wait, id, pre_connect });
+                    send_msg_with_evts(
+                        permit,
+                        MultiplexMsg::OpenPort { client_port: port_num, wait, id, pre_connect },
+                        sent_evts,
+                    );
                     let _ = sent_tx.send(());
                 } else {
                     let _ = response_tx.send(ConnectRsp::Rejected { no_ports: false });
@@ -1169,12 +1237,13 @@ where
             GlobalEvt::Port(PortEvt::SendData { remote_port, data, first, last, credits }) => {
                 let msg = MultiplexMsg::Data { port: remote_port, first, last, credits };
                 tracing::trace!(op = "send", msg =? msg);
-                permit.send(SendReq::Feed(TransportMsg::with_data(msg, data)));
+                permit.send(SendReq::feed(TransportMsg::with_data(msg, data)));
             }
 
             // Send ports from port.
             GlobalEvt::Port(PortEvt::SendPorts { remote_port, ports, first, last }) => {
                 let mut wait = false;
+                let mut sent_evts = Vec::new();
                 let ports = ports
                     .into_iter()
                     .map(|(port_req, response_tx)| {
@@ -1189,6 +1258,7 @@ where
                             Some(pre_connect_credit) => {
                                 let local_port = AllocatedSidePort::Local(port_req.port);
                                 let remote_port = local_port.side_port();
+                                sent_evts.push(SentEvt::PreConnect { local_port: local_port.side_port() });
                                 let (sender, receiver) = self.create_port(
                                     local_port,
                                     remote_port,
@@ -1209,7 +1279,11 @@ where
                         port_data_item
                     })
                     .collect();
-                send_msg(permit, MultiplexMsg::PortData { port: remote_port, first, last, wait, ports });
+                send_msg_with_evts(
+                    permit,
+                    MultiplexMsg::PortData { port: remote_port, first, last, wait, ports },
+                    sent_evts,
+                );
             }
 
             // Flush send queue.
@@ -1244,8 +1318,15 @@ where
             }
 
             // Tell remote endpoint to start or stop using global credits on a port.
+            //
+            // This message has high priority and could overtake the request that opens the port.
+            // Thus, for a pre-connected port it is held back until the request has been passed to the transport.
             GlobalEvt::Port(PortEvt::ChangeGlobalCreditUsage { remote_port, allow, alive }) => {
-                if alive.is_alive() {
+                let unsent = matches!(
+                    self.ports.get(&remote_port),
+                    Some(PortState::Connected { pre_connect_unsent: true, .. })
+                );
+                if alive.is_alive() && !unsent {
                     let msg = if allow {
                         MultiplexMsg::AllowGlobalCreditUsageByPort { port: remote_port }
                     } else {
@@ -1512,7 +1593,7 @@ where
                 self.remote_credits_report.consume(global_credit.credits());
 
                 // Check if global credit usage should be inhibited on port.
-                if receiver_credit_monitor.inhibiting_global_credit_usage(false) {
+                if receiver_credit_monitor.inhibiting_global_credit_usage() {
                     self.outstanding_inhibit_global_credit_usage_ports.insert(port);
                 }
 

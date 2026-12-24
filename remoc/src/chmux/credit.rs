@@ -546,23 +546,25 @@ impl PortCreditMonitor {
         Ok(UsedReportCredit { credit, counted: Weak::new() })
     }
 
-    /// Whether the credit monitor currently requests the remote endpoint to stop using global credits on this port.
+    /// Whether the remote endpoint should be asked to stop using global credits on this port.
+    pub fn inhibiting_global_credit_usage(&self) -> bool {
+        self.0.global_credit_usage.load(Ordering::Relaxed)
+            == PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITING
+    }
+
+    /// Marks global credit usage as inhibited if that is pending.
     ///
-    /// If `will_inhibit` is true, the request will be marked as executed.
-    pub fn inhibiting_global_credit_usage(&self, will_inhibit: bool) -> bool {
-        if will_inhibit {
-            self.0
-                .global_credit_usage
-                .compare_exchange(
-                    PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITING,
-                    PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITED,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                )
-                .is_ok()
-        } else {
-            self.0.global_credit_usage.load(Ordering::Relaxed)
-                == PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITING
+    /// Returns whether global credit usage is inhibited, i.e. whether the remote endpoint
+    /// must be told so.
+    pub fn inhibit_global_credit_usage(&self) -> bool {
+        match self.0.global_credit_usage.compare_exchange(
+            PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITING,
+            PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITED,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => true,
+            Err(state) => state == PortCreditMonitorInner::GLOBAL_CREDIT_USAGE_INHIBITED,
         }
     }
 }

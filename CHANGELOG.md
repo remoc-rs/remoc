@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - chmux: `Receiver::set_global_credits_allowed(false)` on a pre-connected port could be lost when
   its message overtook the request that opens the port
+- rch: propagate MPSC receiver closure while the receive queue is full and preserve in-flight items
+- rch: retain the newest broadcasts on overflow, report lag before those values, count only
+  live subscribers and disconnect idle feeders when the last subscriber leaves
+- rch: report unseen watch values after the last sender has been dropped
+- rch: preserve buffered data and position when forwarding a partially read I/O receiver
+  to an endpoint supporting this feature, and return errors on retries after failed I/O
+- rfn: cancel pending and running remote functions when the caller drops the call
+- robj: invalidate read guards and report dropped owners even when the reply channel is rejected
+- robj: avoid a deadlock when reading again immediately after a read guard is invalidated
+- robj: release the LazyBlob provider after fetching
+- robs: finish incremental snapshots of completed collections, synchronize hash map retain
+  mutations and hash set replacements, and enforce mirror size limits before applying changes
+- robs: notify list publishers when subscribers finish or disconnect while idle
+- rtc: report `NotServed` for calls queued on a pipeline whose session failed to open
 
 ## 0.20.11 - 2026-12-22
 ### Added

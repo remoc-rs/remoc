@@ -160,8 +160,7 @@ where
                             match req_res {
                                 Ok(Some(RFnRequest {argument, result_tx, tracing})) => {
                                     let span = task_settings.lock().unwrap().server_span::<A>("RFnMut", tracing.as_ref());
-                                    let result = fun(argument).instrument(span).await;
-                                    let _ = result_tx.send(result);
+                                    super::respond(result_tx, async { fun(argument).await }).instrument(span).await;
                                 }
                                 Ok(None) => break,
                                 Err(err) if err.is_disconnected() => break,

@@ -47,7 +47,7 @@
       <button id="decrement" type="button" disabled>Decrease</button>
       <button id="increment" type="button" disabled>Increase</button>
     </div>
-    <p id="status">Connecting...</p>
+    <p id="status" aria-live="polite">Connecting...</p>
   </main>
 
   <script type="module">
@@ -59,34 +59,32 @@
     const increment = document.querySelector("#increment");
     const buttons = [decrement, increment];
     let counter;
-    let connected = false;
+    let state = "connecting";
 
-    function setButtonsEnabled(enabled) {
+    function show(next, message) {
+      // An outstanding call can settle after the disconnect callback.
+      if (state === "disconnected") return;
+
+      state = next;
+      status.textContent = message;
+      status.classList.toggle("error", state === "rejected" || state === "disconnected");
       for (const button of buttons) {
-        button.disabled = !enabled;
+        button.disabled = state !== "ready" && state !== "rejected";
       }
     }
 
-    function showError(error) {
-      connected = false;
-      setButtonsEnabled(false);
-      status.textContent = String(error);
-      status.classList.add("error");
+    function ready() {
+      show("ready", "Connected");
     }
 
     async function change(operation) {
-      setButtonsEnabled(false);
-      status.textContent = "Updating...";
-      status.classList.remove("error");
+      show("updating", "Updating...");
 
       try {
         await operation();
-        status.textContent = "Connected";
+        ready();
       } catch (error) {
-        status.textContent = String(error);
-        status.classList.add("error");
-      } finally {
-        setButtonsEnabled(connected);
+        show("rejected", String(error));
       }
     }
 
@@ -103,16 +101,17 @@
         `${websocketProtocol}//${location.host}/remoc`,
         newValue => {
           value.value = newValue;
+          // Another client can move the counter away from its limit.
+          if (state === "rejected") ready();
         },
         error => {
-          showError(`Disconnected: ${error}`);
+          console.warn("Remoc disconnected", error);
+          show("disconnected", "Disconnected. Reload to reconnect.");
         },
       );
-      connected = true;
-      status.textContent = "Connected";
-      setButtonsEnabled(true);
+      ready();
     } catch (error) {
-      showError(`Connection failed: ${error}`);
+      show("disconnected", `Connection failed: ${error}`);
     }
   </script>
 </body>

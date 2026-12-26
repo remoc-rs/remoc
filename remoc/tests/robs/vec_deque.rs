@@ -4,7 +4,10 @@ use wokio::time::sleep;
 #[cfg(all(target_family = "wasm", feature = "js"))]
 use wasm_bindgen_test::wasm_bindgen_test;
 
-use remoc::robs::vec_deque::{ObservableVecDeque, VecDequeEvent};
+use remoc::robs::{
+    RecvError,
+    vec_deque::{ObservableVecDeque, VecDequeEvent},
+};
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
@@ -474,6 +477,54 @@ async fn pop_operations_stress_test() {
 
     obs.done();
     assert_eq!(sub.recv().await.unwrap(), Some(VecDequeEvent::Done));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn incremental_mirror_after_done() {
+    let mut obs: ObservableVecDeque<u32> = ObservableVecDeque::new();
+    obs.extend([1, 2, 3]);
+    obs.done();
+
+    let mut mirror = obs.subscribe_incremental(8).mirror(3);
+    while !mirror.borrow_and_update().await.unwrap().is_done() {
+        mirror.changed().await;
+    }
+    let view = mirror.borrow().await.unwrap();
+    assert!(view.is_complete());
+    assert_eq!(*view, *obs);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_oversized_snapshot() {
+    let mut obs: ObservableVecDeque<u32> = ObservableVecDeque::new();
+    obs.extend([1, 2, 3]);
+
+    let mirror = obs.subscribe(8).mirror(2);
+    assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(2))));
+    assert!(mirror.detach().await.is_empty());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_growth_before_applying_it() {
+    let changes: [fn(&mut ObservableVecDeque<u32>); 4] =
+        [|v| v.insert(0, 2), |v| v.resize(2, 2), |v| v.push_front(2), |v| v.push_back(2)];
+
+    for change in changes {
+        let mut obs: ObservableVecDeque<u32> = ObservableVecDeque::new();
+        obs.extend([1]);
+        let mut mirror = obs.subscribe(8).mirror(1);
+        let mut sub = mirror.subscribe(8).await.unwrap();
+        assert_eq!(sub.take_initial().unwrap(), [1]);
+
+        change(&mut obs);
+        mirror.changed().await;
+        assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(1))));
+        assert_eq!(mirror.detach().await, [1]);
+        assert!(matches!(sub.recv().await, Err(RecvError::Closed)));
+    }
 }
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]

@@ -278,6 +278,8 @@ where
     /// Retains only the elements specified by the predicate.
     ///
     /// A [HashMapEvent::Remove] change event is sent for every element that is removed.
+    /// Since the predicate can modify values, a [HashMapEvent::Set] change event
+    /// is sent for every retained entry, even if its value is unchanged.
     ///
     /// # Panics
     /// Panics when [done](Self::done) has been called before.
@@ -288,13 +290,12 @@ where
         self.assert_not_done();
 
         self.hm.retain(|k, v| {
-            if f(k, v) {
-                true
-            } else {
-                self.change.notify();
-                send_event(&self.tx, &*self.on_err, HashMapEvent::Remove(k.clone()));
-                false
-            }
+            let keep = f(k, v);
+            self.change.notify();
+            let event =
+                if keep { HashMapEvent::Set(k.clone(), v.clone()) } else { HashMapEvent::Remove(k.clone()) };
+            send_event(&self.tx, &*self.on_err, event);
+            keep
         });
     }
 
@@ -775,10 +776,10 @@ where
                 self.complete = true;
             }
             HashMapEvent::Set(k, v) => {
-                self.hm.insert(k, v);
-                if self.hm.len() > self.max_size {
+                if self.hm.len() >= self.max_size && !self.hm.contains_key(&k) {
                     return Err(RecvError::MaxSizeExceeded(self.max_size));
                 }
+                self.hm.insert(k, v);
             }
             HashMapEvent::Remove(k) => {
                 self.hm.remove(&k);
@@ -1044,25 +1045,31 @@ where
     /// Mirror the hash map that this subscription is observing.
     ///
     /// `max_size` specifies the maximum allowed size of the mirrored collection.
-    /// If this size is reached, processing of events is stopped and
-    /// [RecvError::MaxSizeExceeded] is returned.
+    /// If the initial snapshot or an update would exceed this size, the mirror
+    /// stops before applying it and reports [RecvError::MaxSizeExceeded].
     pub fn mirror(mut self, max_size: usize) -> MirroredHashMap<K, V, Codec> {
         let (tx, _rx) = rch::broadcast::channel::<_, _, { rch::DEFAULT_BUFFER }>(1);
         let (changed_tx, changed_rx) = watch::channel(());
         let (dropped_tx, mut dropped_rx) = oneshot::channel();
 
         // Build initial state.
+        let initial = self.take_initial().unwrap_or_default();
+        let oversized = initial.len() > max_size;
+        let complete = self.is_complete();
         let inner = Arc::new(RwLock::new(Some(MirroredHashMapInner {
-            hm: self.take_initial().unwrap_or_default(),
-            complete: self.is_complete(),
-            done: self.is_done(),
-            error: None,
+            hm: if oversized { HashMap::new() } else { initial },
+            complete,
+            done: complete && self.is_done(),
+            error: oversized.then_some(RecvError::MaxSizeExceeded(max_size)),
             max_size,
         })));
-        let inner_task = inner.clone();
+        let mirror = MirroredHashMap { inner, tx: tx.downgrade(), changed_rx, _dropped_tx: dropped_tx };
+        if oversized {
+            return mirror;
+        }
 
         // Process change events.
-        let tx_send = tx.clone();
+        let inner_task = mirror.inner.clone();
         wokio::spawn(
             async move {
                 loop {
@@ -1082,13 +1089,14 @@ where
 
                     match event {
                         Ok(Some(event)) => {
-                            if tx_send.receiver_count() > 0 {
-                                let _ = tx_send.send(event.clone());
-                            }
-
+                            let forward = (tx.receiver_count() > 0).then(|| event.clone());
                             if let Err(err) = inner.handle_event(event) {
                                 inner.error = Some(err);
                                 return;
+                            }
+
+                            if let Some(event) = forward {
+                                let _ = tx.send(event);
                             }
 
                             if inner.done {
@@ -1106,7 +1114,7 @@ where
             .instrument(crate::util::task_span!(::tracing::Level::TRACE, "robs_mirror")),
         );
 
-        MirroredHashMap { inner, tx: tx.downgrade(), changed_rx, _dropped_tx: dropped_tx }
+        mirror
     }
 }
 

@@ -411,11 +411,20 @@ where
                 }
             }
 
-            // Create tasks that obtain send permits.
-            let mut permit_tasks = Vec::new();
+            // A caught-up subscriber may leave while the list is idle. Receiving
+            // Done also drops its receiver, even while the source stays alive.
+            let mut permit_tasks = Vec::with_capacity(subs.len());
             for (i, sub) in subs.iter().enumerate() {
                 if sub.pos < buffer.len() || (done && !sub.done) {
-                    permit_tasks.push(async move { (i, sub.tx.reserve().await) }.boxed());
+                    permit_tasks.push(async move { (i, Some(sub.tx.reserve().await)) }.boxed());
+                } else {
+                    permit_tasks.push(
+                        async move {
+                            sub.tx.closed().await;
+                            (i, None)
+                        }
+                        .boxed(),
+                    );
                 }
             }
 
@@ -455,7 +464,7 @@ where
                     None => dist_rx_opt = None,
                 },
 
-                // Process send permit ready.
+                // Process send permit or subscriber departure.
                 (i, res) = async move {
                     if permit_tasks.is_empty() {
                         future::pending().await
@@ -463,7 +472,7 @@ where
                         future::select_all(permit_tasks).await.0
                     }
                 } => match res {
-                    Ok(permit) => {
+                    Some(Ok(permit)) => {
                         let sub = &mut subs[i];
                         if sub.pos < buffer.len() {
                             permit.send(ListEvent::Push(buffer[sub.pos].clone()));
@@ -475,11 +484,14 @@ where
                             unreachable!()
                         }
                     }
-                    Err(err) => {
+                    Some(Err(err)) => {
                         subs.swap_remove(i);
                         if let Ok(err) = SendError::try_from(err) {
                             on_err(err);
                         }
+                    }
+                    None => {
+                        subs.swap_remove(i);
                     }
                 },
             }
@@ -545,10 +557,10 @@ impl<T> MirroredListInner<T> {
                 self.complete = true;
             }
             ListEvent::Push(v) => {
-                self.v.push(v);
-                if self.v.len() > self.max_size {
+                if self.v.len() >= self.max_size {
                     return Err(RecvError::MaxSizeExceeded(self.max_size));
                 }
+                self.v.push(v);
             }
             ListEvent::Done => {
                 self.done = true;
@@ -666,8 +678,8 @@ where
     /// Mirror the list that this subscription is observing.
     ///
     /// `max_size` specifies the maximum allowed size of the mirrored collection.
-    /// If this size is reached, processing of events is stopped and
-    /// [RecvError::MaxSizeExceeded] is returned.
+    /// If an item would exceed this size, the mirror stops before adding
+    /// the item and reports [RecvError::MaxSizeExceeded].
     pub fn mirror(mut self, max_size: usize) -> MirroredList<T> {
         let (changed_tx, changed_rx) = watch::channel(());
         let (dropped_tx, mut dropped_rx) = mpsc::channel(1);

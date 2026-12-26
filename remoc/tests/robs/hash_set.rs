@@ -251,6 +251,88 @@ async fn incremental() {
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn replace_updates_mirror_but_duplicate_insert_does_not() {
+    use std::hash::{Hash, Hasher};
+
+    #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+    struct Item {
+        id: u32,
+        revision: u32,
+    }
+
+    impl PartialEq for Item {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+    impl Eq for Item {}
+    impl Hash for Item {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.id.hash(state);
+        }
+    }
+
+    let mut obs: ObservableHashSet<Item> = ObservableHashSet::new();
+    assert!(obs.insert(Item { id: 7, revision: 1 }));
+    let mut mirror = obs.subscribe(8).mirror(1);
+    let mut sub = obs.subscribe(8);
+    sub.take_initial().unwrap();
+
+    assert_eq!(obs.replace(Item { id: 7, revision: 2 }).unwrap().revision, 1);
+    assert!(!obs.insert(Item { id: 7, revision: 3 }));
+    obs.done();
+
+    while !mirror.borrow_and_update().await.unwrap().is_done() {
+        mirror.changed().await;
+    }
+    assert_eq!(obs.iter().next().unwrap().revision, 2);
+    assert_eq!(mirror.borrow().await.unwrap().iter().next().unwrap().revision, 2);
+    assert!(matches!(sub.recv().await.unwrap(), Some(HashSetEvent::Set(Item { id: 7, revision: 2 }))));
+    assert_eq!(sub.recv().await.unwrap(), Some(HashSetEvent::Done));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn incremental_mirror_after_done() {
+    let mut obs: ObservableHashSet<u32> = ObservableHashSet::new();
+    obs.extend([1, 2, 3]);
+    obs.done();
+
+    let mut mirror = obs.subscribe_incremental(8).mirror(3);
+    while !mirror.borrow_and_update().await.unwrap().is_done() {
+        mirror.changed().await;
+    }
+    let view = mirror.borrow().await.unwrap();
+    assert!(view.is_complete());
+    assert_eq!(*view, *obs);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_oversized_snapshot() {
+    let mut obs: ObservableHashSet<u32> = ObservableHashSet::new();
+    obs.extend([1, 2, 3]);
+
+    let mirror = obs.subscribe(8).mirror(2);
+    assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(2))));
+    assert!(mirror.detach().await.is_empty());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_growth_before_applying_it() {
+    let mut obs: ObservableHashSet<u32> = ObservableHashSet::new();
+    obs.insert(1);
+    let mut mirror = obs.subscribe(8).mirror(1);
+
+    obs.insert(2);
+    mirror.changed().await;
+    assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(1))));
+    assert_eq!(mirror.detach().await, HashSet::from([1]));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn mirrored_subscribe() {
     let mut obs: ObservableHashSet<_, remoc::codec::Default> = ObservableHashSet::new();
     for i in 0..100 {

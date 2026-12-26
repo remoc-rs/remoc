@@ -1,10 +1,9 @@
 use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use std::{
-    convert::{TryFrom, TryInto},
+    convert::TryFrom,
     error::Error,
     fmt,
     future::Future,
-    mem,
     pin::Pin,
     sync::{Arc, Mutex, Weak},
     task::{Context, Poll, ready},
@@ -13,6 +12,7 @@ use std::{
 use super::{
     super::{SendErrorExt, Sending as BaseSending, SendingError, base, mpsc},
     BroadcastMsg, Receiver,
+    queue::Subscriber,
 };
 use crate::{RemoteSend, chmux, codec};
 
@@ -127,22 +127,7 @@ pub struct Sender<T, Codec = codec::Default> {
 }
 
 struct SenderInner<T, Codec> {
-    subs: Vec<mpsc::Sender<BroadcastMsg<T>, Codec, 1>>,
-    ready_tx: tokio::sync::mpsc::UnboundedSender<mpsc::Sender<BroadcastMsg<T>, Codec, 1>>,
-    ready_rx: tokio::sync::mpsc::UnboundedReceiver<mpsc::Sender<BroadcastMsg<T>, Codec, 1>>,
-    not_ready: usize,
-    /// Notified when a subscriber has become ready again.
-    ready_notify: Arc<tokio::sync::Notify>,
-}
-
-impl<T, Codec> SenderInner<T, Codec> {
-    /// Moves subscribers that have become ready again into the subscriber list.
-    fn fetch_ready(&mut self) {
-        while let Ok(sub) = self.ready_rx.try_recv() {
-            self.subs.push(sub);
-            self.not_ready -= 1;
-        }
-    }
+    subs: Vec<Subscriber<T, Codec>>,
 }
 
 impl<T, Codec> fmt::Debug for Sender<T, Codec> {
@@ -168,14 +153,7 @@ where
 {
     /// Creates the sending-half of the broadcast channel.
     pub fn new() -> Self {
-        let (ready_tx, ready_rx) = tokio::sync::mpsc::unbounded_channel();
-        let inner = SenderInner {
-            subs: Vec::new(),
-            ready_tx,
-            ready_rx,
-            not_ready: 0,
-            ready_notify: Arc::new(tokio::sync::Notify::new()),
-        };
+        let inner = SenderInner { subs: Vec::new() };
         Self { inner: Arc::new(Mutex::new(inner)) }
     }
 
@@ -187,54 +165,31 @@ where
     /// `Ok` means that the value was queued for sending; the returned handle
     /// reports whether it was sent.
     pub fn send(&self, value: T) -> Result<Broadcasting<T>, SendError<T>> {
+        // Drop evicted values after releasing the lock. Their destructors may call back into the sender.
+        let mut evicted = Vec::new();
         let mut inner = self.inner.lock().unwrap();
-
-        // Fetch subscribers that have become ready again.
-        inner.fetch_ready();
-
-        let mut keep = Vec::new();
         let mut last_err = None;
-
-        // Broadcast value to all subscribers that are ready.
-        let subs = mem::take(&mut inner.subs);
-        let mut broadcasted = Vec::with_capacity(subs.len());
-        for sub in subs {
-            match sub.try_send(BroadcastMsg::Value(value.clone())) {
-                Ok(sent) => {
-                    broadcasted.push(Sending(sent));
-                    keep.push(sub);
-                }
-                Err(mpsc::TrySendError::Full(BroadcastMsg::Value(_))) => {
-                    // Spawn task that waits for subscriber to become ready again,
-                    // then add it back to subscriber list.
-                    let ready_tx = inner.ready_tx.clone();
-                    let ready_notify = inner.ready_notify.clone();
-                    wokio::spawn(async move {
-                        let _ = sub.send(BroadcastMsg::Lagged).await;
-                        // Make sure subscriber has space for next message.
-                        let _permit = sub.reserve().await;
-                        let _ = ready_tx.send(sub);
-                        ready_notify.notify_waiters();
-                    });
-                    inner.not_ready += 1;
-                }
-                Err(mpsc::TrySendError::Closed(_)) => (),
-                Err(err) => last_err = Some(err),
+        let mut broadcasted = Vec::with_capacity(inner.subs.len());
+        inner.subs.retain(|sub| match sub.send(value.clone(), &mut evicted) {
+            Ok(sent) => {
+                broadcasted.push(Sending(sent));
+                true
             }
-        }
-        inner.subs = keep;
+            Err(mpsc::TrySendError::Closed(_)) => false,
+            Err(err) => {
+                last_err = Some(err);
+                false
+            }
+        });
+        drop(inner);
 
         // Return detailed error if last subscriber was disconnected because of error.
-        if !(inner.subs.is_empty() && inner.not_ready == 0) {
+        if !broadcasted.is_empty() {
             Ok(Broadcasting(broadcasted))
+        } else if let Some(err) = last_err {
+            Err(SendError::try_from(err).expect("full queues evict the oldest value"))
         } else {
-            match last_err {
-                Some(err) => match err.try_into() {
-                    Ok(err) => Err(err),
-                    Err(_) => unreachable!("error must be convertible"),
-                },
-                None => Err(SendError::Closed(value)),
-            }
+            Err(SendError::Closed(value))
         }
     }
 
@@ -246,13 +201,7 @@ where
     pub fn subscribe<const RECEIVE_BUFFER: usize>(
         &self, send_buffer: usize,
     ) -> Receiver<T, Codec, RECEIVE_BUFFER> {
-        let mut inner = self.inner.lock().unwrap();
-
-        let (tx, rx) = mpsc::with_local_buffer(send_buffer);
-        let tx = tx.set_buffer();
-        let rx = rx.set_buffer();
-        inner.subs.push(tx);
-        Receiver::new(rx)
+        self.subscribe_with_max_item_size(send_buffer)
     }
 
     /// Creates a new receiver with a custom maximum item size.
@@ -263,13 +212,13 @@ where
     pub fn subscribe_with_max_item_size<const RECEIVE_BUFFER: usize, const MAX_ITEM_SIZE: usize>(
         &self, send_buffer: usize,
     ) -> Receiver<T, Codec, RECEIVE_BUFFER, MAX_ITEM_SIZE> {
+        let (sub, rx) = Subscriber::new(send_buffer);
         let mut inner = self.inner.lock().unwrap();
-
-        let (tx, rx) = mpsc::with_local_buffer(send_buffer);
-        let mut tx = tx.set_buffer();
-        tx.set_max_item_size(MAX_ITEM_SIZE);
-        let rx = rx.set_buffer().set_max_item_size();
-        inner.subs.push(tx);
+        // Reclaim inactive subscriptions before growing an idle channel's list.
+        if inner.subs.len() == inner.subs.capacity() {
+            inner.subs.retain(|sub| !sub.is_closed());
+        }
+        inner.subs.push(sub);
         Receiver::new(rx)
     }
 
@@ -284,10 +233,17 @@ where
         let this = self.clone();
 
         wokio::spawn(async move {
-            while let Ok(Some(value)) = rx.recv().await {
-                if this.send(value).is_err() {
-                    break;
+            let feed = async {
+                while let Ok(Some(value)) = rx.recv().await {
+                    if this.send(value).is_err() {
+                        break;
+                    }
                 }
+            };
+            tokio::select! {
+                biased;
+                () = this.closed() => (),
+                () = feed => (),
             }
         });
 
@@ -296,9 +252,7 @@ where
 
     /// Returns the number of active receivers.
     pub fn receiver_count(&self) -> usize {
-        let inner = self.inner.lock().unwrap();
-
-        inner.subs.len() + inner.not_ready
+        self.inner.lock().unwrap().subs.iter().filter(|sub| !sub.is_closed()).count()
     }
 
     /// Completes when all receivers have been dropped or closed.
@@ -311,28 +265,24 @@ where
     /// This method is cancel safe.
     pub async fn closed(&self) {
         loop {
-            let (subs, ready) = {
-                let mut inner = self.inner.lock().unwrap();
+            // Observation (including by an idle feeder) must leave pending
+            // transport errors available to the next send.
+            let mut closed: FuturesUnordered<_> = self
+                .inner
+                .lock()
+                .unwrap()
+                .subs
+                .iter()
+                .filter(|sub| !sub.is_closed())
+                .map(|sub| {
+                    let tx = sub.tx.clone();
+                    async move { tx.closed().await }
+                })
+                .collect();
 
-                // Register for notification before fetching ready subscribers,
-                // so that a subscriber becoming ready afterwards is not missed.
-                let ready = inner.ready_notify.clone().notified_owned();
-                inner.fetch_ready();
-                inner.subs.retain(|sub| !sub.is_closed());
-
-                if inner.subs.is_empty() && inner.not_ready == 0 {
-                    return;
-                }
-
-                (inner.subs.clone(), ready)
-            };
-
-            // Wait until a subscriber closes or a lagging subscriber becomes ready,
-            // then check again.
-            let mut closed: FuturesUnordered<_> = subs.iter().map(|sub| sub.closed()).collect();
-            tokio::select! {
-                Some(()) = closed.next() => (),
-                () = ready => (),
+            // Recheck the full list after a closure, including any new subscribers.
+            if closed.next().await.is_none() {
+                return;
             }
         }
     }

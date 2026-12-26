@@ -7,6 +7,8 @@ use crate::loop_channel_with_cfg;
 use remoc::{
     codec,
     rch::{
+        SendingError,
+        base::SendErrorKind,
         broadcast::{self, ReceiverStream},
         mpsc,
     },
@@ -355,6 +357,147 @@ async fn sender_closed_lagging_receiver() {
     println!("Dropping lagging receiver");
     drop(rx);
     assert_closed(&tx).await;
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn lag_retains_newest_and_reports_delivery() {
+    crate::init();
+    let (tx, mut rx) = broadcast::channel::<i32, codec::Default, 1>(3);
+    let mut first = tx.send(1).unwrap().into_sendings().pop().unwrap();
+    tx.send(2).unwrap();
+    let mut third = tx.send(3).unwrap().into_sendings().pop().unwrap();
+    tx.send(4).unwrap();
+    tx.send(5).unwrap();
+
+    assert!(matches!(rx.try_recv(), Err(broadcast::TryRecvError::Lagged)));
+    assert!(matches!(first.try_result(), Some(Err(SendingError::Dropped))));
+    assert!(third.try_result().is_none());
+    assert_eq!(rx.try_recv().unwrap(), 3);
+    third.await.unwrap();
+
+    // Fill the newly freed slot, then overflow again before draining.
+    tx.send(6).unwrap();
+    tx.send(7).unwrap();
+    drop(tx);
+    assert!(matches!(rx.recv().await, Err(broadcast::RecvError::Lagged)));
+    assert_eq!(rx.recv().await.unwrap(), 5);
+    assert_eq!(rx.recv().await.unwrap(), 6);
+    assert_eq!(rx.recv().await.unwrap(), 7);
+    assert!(matches!(rx.recv().await, Err(broadcast::RecvError::Closed)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn forwarded_receiver_retains_newest_after_burst() {
+    crate::init();
+    let (tx, mut slow) = broadcast::channel::<i32, codec::Default, 16>(2);
+    let mut fast = tx.subscribe::<16>(4);
+    for _ in 0..2 {
+        let ((mut a_tx, _), (_, mut b_rx)) = loop_channel_with_cfg(Default::default()).await;
+        a_tx.send(slow).await.unwrap();
+        slow = b_rx.recv().await.unwrap().unwrap();
+    }
+
+    // The transport cannot start sending until this synchronous burst ends.
+    for value in 1..=4 {
+        tx.send(value).unwrap();
+    }
+    drop(tx);
+
+    for value in 1..=4 {
+        assert_eq!(fast.recv().await.unwrap(), value);
+    }
+    assert!(matches!(slow.recv().await, Err(broadcast::RecvError::Lagged)));
+    assert_eq!(slow.recv().await.unwrap(), 3);
+    assert_eq!(slow.recv().await.unwrap(), 4);
+    assert!(matches!(slow.recv().await, Err(broadcast::RecvError::Closed)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn failed_transfer_preserves_queue_for_retry() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel_with_cfg(Default::default()).await;
+    let (tx, rx) = broadcast::channel::<i32, codec::Default, 1>(2);
+    tx.send(1).unwrap();
+    tx.send(2).unwrap();
+    tx.send(3).unwrap();
+
+    // Fail after serializing the receiver, before its port can be taken over.
+    let limit = a_tx.max_item_size();
+    a_tx.set_max_item_size(0);
+    let err = a_tx.send(rx).await.unwrap_err();
+    assert!(matches!(err.kind, SendErrorKind::MaxItemSizeExceeded));
+    let mut rx = err.item;
+    assert!(matches!(rx.try_recv(), Err(broadcast::TryRecvError::Lagged)));
+    assert_eq!(rx.try_recv().unwrap(), 2);
+
+    a_tx.set_max_item_size(limit);
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+    tx.send(4).unwrap();
+    drop(tx);
+    assert_eq!(rx.recv().await.unwrap(), 3);
+    assert_eq!(rx.recv().await.unwrap(), 4);
+    assert!(matches!(rx.recv().await, Err(broadcast::RecvError::Closed)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn lag_preserves_remote_send_errors() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel_with_cfg(Default::default()).await;
+    let tx = broadcast::Sender::<Vec<u8>>::new();
+    a_tx.send(tx.subscribe_with_max_item_size::<1, 1024>(1)).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+    assert_eq!(rx.remote_max_item_size(), Some(1024));
+    let feeder = tx.feeder::<1>();
+
+    tx.send(vec![1]).unwrap();
+    let value = vec![127; 4096];
+    let sent = tx.send(value.clone()).unwrap().into_sendings().pop().unwrap();
+    assert!(matches!(rx.recv().await, Err(broadcast::RecvError::Lagged)));
+    let Err(SendingError::Send(err)) = sent.await else { panic!("missing delivery error") };
+    assert!(matches!(err.kind, SendErrorKind::MaxItemSizeExceeded));
+    assert_eq!(err.item, value);
+    // Neither the idle feeder nor observing closure should consume the sender's error.
+    feeder.closed().await;
+    assert_eq!(tx.receiver_count(), 0);
+    assert!(matches!(tx.send(vec![2]), Err(broadcast::SendError::Send(SendErrorKind::MaxItemSizeExceeded))));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn idle_feeder_closes_with_last_receiver() {
+    crate::init();
+    let (tx, mut rx) = broadcast::channel::<i32, codec::Default, 1>(1);
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel_with_cfg(Default::default()).await;
+    a_tx.send(tx.feeder::<1>()).await.unwrap();
+    let feeder = b_rx.recv().await.unwrap().unwrap();
+    feeder.send(10).await.unwrap();
+    assert_eq!(rx.recv().await.unwrap(), 10);
+    drop(rx);
+    assert_closed(&tx).await;
+    wokio::time::timeout(std::time::Duration::from_secs(2), feeder.closed())
+        .await
+        .expect("idle feeder did not disconnect");
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_count_excludes_dropped_receivers() {
+    crate::init();
+    let (tx, rx) = broadcast::channel::<i32, codec::Default, 1>(2);
+    let lagging = tx.subscribe::<1>(1);
+    tx.send(1).unwrap();
+    tx.send(2).unwrap();
+    assert_eq!(tx.receiver_count(), 2);
+    drop(rx);
+    assert_eq!(tx.receiver_count(), 1);
+    drop(lagging);
+    assert_eq!(tx.receiver_count(), 0);
+    assert!(matches!(tx.send(3), Err(broadcast::SendError::Closed(3))));
 }
 
 #[cfg(not(target_family = "wasm"))]

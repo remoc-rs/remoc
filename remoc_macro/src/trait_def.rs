@@ -16,7 +16,7 @@ use syn::{
 use crate::{
     assoc_type::AssocType,
     method::{SelfRef, SpanLevel, TraitMethod},
-    util::attribute_tokens,
+    util::{attribute_tokens, to_pascal_case},
 };
 
 /// Server variants.
@@ -1672,6 +1672,18 @@ impl TraitDef {
 
         let doc = format!("Request receiver for [{}].\n\nCan be sent to a remote endpoint.", ident);
 
+        let reject = self.methods.iter().map(|method| {
+            let (kind, req_enum) = match method.self_ref {
+                SelfRef::Value => (quote! { Value }, &req_value),
+                SelfRef::Ref => (quote! { Ref }, &req_ref),
+                SelfRef::RefMut => (quote! { RefMut }, &req_ref_mut),
+            };
+            let variant = to_pascal_case(&method.ident);
+            quote! {
+                ::remoc::rtc::Req::#kind(#req_enum::#variant { __rsp, .. }) => __rsp.reject(),
+            }
+        });
+
         let default_codec_ctors = Self::default_codec_ctors(
             &server,
             &impl_generics,
@@ -1760,6 +1772,13 @@ impl TraitDef {
 
                 fn close(&mut self) {
                     self.req_rx.close()
+                }
+
+                fn reject(self) {
+                    ::remoc::rtc::pipelining::reject(self.req_rx, |req| match req {
+                        #(#reject)*
+                        _ => ::std::unreachable!("__Phantom variant is not a valid request"),
+                    })
                 }
 
                 async fn forward(&mut self, client: Self::Client) -> ::std::result::Result<

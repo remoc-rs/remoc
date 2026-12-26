@@ -156,8 +156,76 @@ async fn pipelined_call_denied() {
     );
 
     assert!(matches!(opened.await, Err(OpenError::Denied)));
-    assert!(value.is_err());
+    assert!(matches!(value, Err(CallError::NotServed)), "{value:?}");
 }
+
+/// Calls queued on either side of starting a failed session were never served.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn rejected_session_leaves_queued_calls_unserved() {
+    crate::init();
+    let (server, dir) = DirectoryServerShared::new(Arc::new(DirectoryObj));
+    wokio::spawn(server.serve());
+
+    let (mut counter, counter_rx) = CounterClient::new();
+    let before = counter.increase_call(20).await;
+    let session = dir.open_counter_pipelined("forbidden".to_string(), counter_rx).await;
+    let after = counter.value_call().await;
+
+    assert!(matches!(session.await, Err(OpenError::Denied)));
+    let before = before.await;
+    let after = after.await;
+    assert!(matches!(before, Err(CallError::NotServed)), "{before:?}");
+    assert!(matches!(after, Err(CallError::NotServed)), "{after:?}");
+    counter.closed().await;
+    assert!(matches!(counter.value().await, Err(CallError::NotServed)));
+}
+
+/// The remote rejection can arrive while requests are still queued for transfer.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn rejected_session_with_calls_waiting_for_transfer() {
+    crate::init();
+    let dir = directory_client().await;
+    let (counter, counter_rx) = CounterClient::with_request_buffer(128);
+    let mut calls = Vec::new();
+    for _ in 0..128 {
+        calls.push(counter.value_call().await);
+    }
+    let session = dir.open_counter_pipelined("forbidden".to_string(), counter_rx).await;
+    assert!(matches!(session.await, Err(OpenError::Denied)));
+    for call in calls {
+        let result = call.await;
+        assert!(matches!(result, Err(CallError::NotServed)), "{result:?}");
+    }
+}
+
+/// Losing the response after a successful handover still means the call was dropped.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn accepted_pipelined_call_without_response_is_dropped() {
+    crate::init();
+    let (mut directory_rx, dir) = DirectoryReqReceiver::new();
+    let (counter, counter_rx) = CounterClient::new();
+    let session = dir.open_counter_pipelined("allowed".to_string(), counter_rx).await;
+    let value = counter.value_call().await;
+
+    let Some(rtc::Req::Ref(DirectoryReqRef::OpenCounter { __rsp, .. })) = directory_rx.recv().await.unwrap()
+    else {
+        panic!("expected open_counter");
+    };
+    let (mut target_rx, target) = CounterReqReceiver::new();
+    let sending = __rsp.complete(Ok(target)).await;
+    session.await.unwrap();
+    sending.await.unwrap();
+
+    let accepted = target_rx.recv().await.unwrap().unwrap();
+    drop(target_rx);
+    counter.closed().await;
+    drop(accepted);
+    assert!(matches!(value.await, Err(CallError::Dropped)));
+}
+
 #[rtc::remote]
 pub trait Session {
     async fn get(&self) -> Result<u32, CallError>;

@@ -445,7 +445,9 @@ pub use response::{
     TransportedResponse,
 };
 #[doc(hidden)]
-pub use response::{ResponseErrorSender, complete_call, response_channel, response_error_channel};
+pub use response::{
+    ResponseErrorSender, complete_call, receive_response, response_channel, response_error_channel,
+};
 
 mod tracing;
 #[doc(hidden)]
@@ -1291,6 +1293,12 @@ where
     /// This allows to process outstanding requests while stopping the client
     /// from sending new requests.
     fn close(&mut self);
+
+    /// Closes a failed pipeline and refuses its outstanding requests.
+    #[doc(hidden)]
+    fn reject(mut self) {
+        self.close();
+    }
 
     /// Forwards all requests to the specified client.
     ///

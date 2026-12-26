@@ -11,7 +11,7 @@ use tracing::{Instrument, Span, level_filters::LevelFilter};
 
 use crate::{
     codec,
-    rch::{Sending, SendingError, oneshot},
+    rch::{Sending, SendingError, mpsc, oneshot},
     tracing::TracingContext,
 };
 
@@ -137,6 +137,41 @@ where
     let (mut tx, rx) = oneshot::channel();
     tx.set_max_item_size(max_item_size);
     (ResponseSender(tx), rx)
+}
+
+/// Obtains the result of a queued call. A pipeline can close while the request is
+/// still in the send queue. Only a request that made it out of that queue can
+/// have lost its response after acceptance.
+#[doc(hidden)]
+pub async fn receive_response<R, T, Codec>(
+    sending: Sending<T>, response_rx: oneshot::Receiver<TransportedResponse<R>, Codec>,
+    mut guard: Box<dyn super::monitor::CallGuard>,
+) -> R
+where
+    R: Response,
+    TransportedResponse<R>: crate::RemoteSend,
+    Codec: codec::Codec,
+{
+    if let Err(err) = sending.await {
+        return R::from_call_error(match err {
+            SendingError::Dropped => super::CallError::NotServed,
+            SendingError::Send(err) => mpsc::SendError::<()>::Send(err.kind).into(),
+        });
+    }
+
+    match response_rx.await {
+        Ok(response) => {
+            let response: R = response.into();
+            if response.is_error() {
+                guard.failed();
+            }
+            response
+        }
+        Err(err) => {
+            guard.response_failed(&err);
+            R::from_call_error(err.into())
+        }
+    }
 }
 
 impl<R, Codec> std::fmt::Debug for ResponseSender<R, Codec>
@@ -307,6 +342,12 @@ where
     /// transmitted and may be discarded.
     pub async fn complete(self, result: R) -> Sending<TransportedResponse<R>> {
         self.send(result).unwrap_or_else(|_| Sending::dropped())
+    }
+
+    /// Refuses a request queued on a failed pipeline.
+    #[doc(hidden)]
+    pub fn reject(self) {
+        let _ = self.send(R::from_call_error(super::CallError::NotServed));
     }
 
     /// Sends the response over this channel.
@@ -484,21 +525,23 @@ where
                 Completing::Normal(responder.send(result).unwrap_or_else(|_| Sending::dropped()))
             }
             Self::Pipeline { req_rx, responder } => {
-                let pipelined = match result.split() {
-                    Ok(client) => {
-                        crate::rtc::spawn(tracing::Instrument::instrument(
-                            async move {
-                                let mut req_rx = req_rx;
-                                let _ = super::ReqReceiver::forward(&mut req_rx, client).await;
-                            },
-                            super::tracing::pipeline_forward_span(),
-                        ));
-                        R::without_value()
-                    }
-                    Err(pipelined) => pipelined,
-                };
-
+                let pipelined = super::pipelining::start(result, req_rx);
                 Completing::Pipeline(responder.send(pipelined).unwrap_or_else(|_| Sending::dropped()))
+            }
+        }
+    }
+
+    /// Refuses a request and any further pipeline it would have established.
+    #[doc(hidden)]
+    pub fn reject<C>(self)
+    where
+        R::ReqReceiver: super::ReqReceiver<C>,
+    {
+        match self {
+            Self::Normal(responder) => responder.reject(),
+            Self::Pipeline { req_rx, responder } => {
+                super::ReqReceiver::reject(req_rx);
+                responder.reject();
             }
         }
     }

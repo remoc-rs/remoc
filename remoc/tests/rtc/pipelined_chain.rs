@@ -121,3 +121,28 @@ async fn chained_pipelines() -> Result<(), CallError> {
 
     Ok(())
 }
+
+/// Refusing the first session also leaves the nested session and its calls unserved.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn rejected_chained_pipelines() {
+    crate::init();
+    let (mut root_rx, root) = RootReqReceiver::new();
+    let (middle, middle_rx) = MiddleClient::new();
+    let (leaf, leaf_rx) = LeafClient::new();
+
+    let outer = root.open_middle_pipelined(middle_rx).await;
+    let inner = middle.open_leaf_pipelined(leaf_rx).await;
+    let value = leaf.value_call().await;
+    let ordinary = middle.open_leaf_call().await;
+
+    let Some(rtc::Req::Ref(RootReqRef::OpenMiddle { __rsp })) = root_rx.recv().await.unwrap() else {
+        panic!("expected open_middle");
+    };
+    let sending = __rsp.complete(Err(CallError::Forward)).await;
+    assert!(matches!(outer.await, Err(CallError::Forward)));
+    sending.await.unwrap();
+    assert!(matches!(inner.await, Err(CallError::NotServed)));
+    assert!(matches!(value.await, Err(CallError::NotServed)));
+    assert!(matches!(ordinary.await, Err(CallError::NotServed)));
+}

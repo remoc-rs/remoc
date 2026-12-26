@@ -56,6 +56,36 @@ async fn simple() {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn close_while_remote_queue_is_full() {
+    let ((mut a_tx, _), (_, mut b_rx)) =
+        crate::tcp_loop_channel::<mpsc::Receiver<u32, codec::Default, 1>>(0).await;
+    let (tx, rx) = mpsc::channel();
+    a_tx.send(rx.set_buffer()).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for value in 1..=2 {
+            tx.send(value).await.unwrap().await.unwrap();
+        }
+        while rx.is_empty() {
+            sleep(Duration::from_millis(1)).await;
+        }
+        // The second item is in flight or waiting for a free slot. The
+        // sender must learn of the close before we start draining either.
+        rx.close();
+        tx.closed().await;
+        assert_eq!(tx.closed_reason(), Some(ClosedReason::Closed));
+        assert!(tx.send(3).await.unwrap_err().is_closed());
+        assert_eq!(rx.recv().await.unwrap(), Some(1));
+        assert_eq!(rx.recv().await.unwrap(), Some(2));
+        assert_eq!(rx.recv().await.unwrap(), None);
+    })
+    .await
+    .unwrap();
+}
+
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn simple_stream() {

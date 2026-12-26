@@ -304,8 +304,10 @@ pub async fn tcp_loop_channel<T>(
 where
     T: RemoteSend,
 {
+    // Bind first so tests can request a distinct ephemeral port with port zero.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, tcp_port)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
     let server = async move {
-        let listener = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 1), tcp_port)).await.unwrap();
         let (socket, _) = listener.accept().await.unwrap();
         let (socket_rx, socket_tx) = socket.into_split();
         let cfg = remoc::Cfg { io_buffer_size: 100_000, ..Default::default() };
@@ -315,7 +317,7 @@ where
     };
 
     let client = async move {
-        let socket = TcpStream::connect((Ipv4Addr::new(127, 0, 0, 1), tcp_port)).await.unwrap();
+        let socket = TcpStream::connect(addr).await.unwrap();
         let (socket_rx, socket_tx) = socket.into_split();
         let cfg = remoc::Cfg { io_buffer_size: 8721, ..Default::default() };
         let (conn, tx, rx) = remoc::Connect::io(cfg, socket_rx, socket_tx).await.unwrap();

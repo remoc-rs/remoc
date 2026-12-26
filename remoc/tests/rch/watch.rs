@@ -621,6 +621,21 @@ async fn has_changed() {
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn unseen_value_after_close() {
+    let (tx, mut rx) = watch::channel::<_, remoc::codec::Default>(1u32);
+    tx.send(2).unwrap();
+    drop(tx);
+    assert!(rx.has_changed().unwrap());
+    assert_eq!(*rx.borrow_and_update().unwrap(), 2);
+    assert!(matches!(rx.has_changed(), Err(ChangedError::Closed)));
+    rx.mark_changed();
+    assert!(rx.has_changed().unwrap());
+    rx.changed().await.unwrap();
+    assert!(matches!(rx.has_changed(), Err(ChangedError::Closed)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn mark_changed_and_unchanged() {
     crate::init();
     let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<watch::Receiver<i16>>().await;

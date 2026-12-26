@@ -279,13 +279,18 @@ impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE> {
     /// Returns whether this receiver has an unseen value.
     ///
     /// This does not mark the current value as seen. If the sender has been
-    /// dropped, the method can still return `Ok(true)` while an unseen final value
-    /// remains.
+    /// dropped, this returns `Ok(true)` while the final value is unseen, and
+    /// [`ChangedError::Closed`] once it has been seen.
     pub fn has_changed(&self) -> Result<bool, ChangedError> {
-        if let Err(err) = &*self.rx.borrow()
+        let value = self.rx.borrow();
+        if let Err(err) = &*value
             && err.is_disconnected()
         {
             return Err(ChangedError::Recv(err.clone()));
+        }
+        // Tokio's Receiver reports closure even when its last value is unseen.
+        if value.has_changed() {
+            return Ok(true);
         }
         self.rx.has_changed().map_err(|_| ChangedError::Closed)
     }

@@ -62,22 +62,12 @@ crate::versioned::compact::impl_struct! {
     where T: RemoteSend, Codec: codec::Codec
 }
 
-impl<T, Codec> Value<T, Codec>
-where
-    T: RemoteSend,
-    Codec: codec::Codec,
-{
+impl<T, Codec> Value<T, Codec> {
     /// True, if value is valid.
     pub(crate) fn is_valid(&self) -> bool {
-        if self.dropped_tx.is_closed() {
-            return false;
-        }
-
-        match self.invalid_rx.borrow() {
-            Ok(invalid) if !*invalid => (),
-            _ => return false,
-        }
-
-        true
+        // A closed watch still allows borrowing its last value, which may be false.
+        !self.dropped_tx.is_closed()
+            && self.invalid_rx.has_changed().is_ok()
+            && matches!(self.invalid_rx.borrow(), Ok(invalid) if !*invalid)
     }
 }

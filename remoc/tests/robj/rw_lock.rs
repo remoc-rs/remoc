@@ -2,7 +2,87 @@
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use crate::loop_channel;
-use remoc::robj::rw_lock::{Owner, RwLock};
+use remoc::robj::rw_lock::{LockError, Owner, RwLock};
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+fn rejected_lock_reply_distinguishes_port_exhaustion() {
+    use remoc::{
+        chmux,
+        rch::{base, oneshot},
+    };
+
+    let receive = |err| LockError::from(oneshot::RecvError::Receive(base::RecvError::Receive(err)));
+    let connect = |err| LockError::from(oneshot::RecvError::Connect(err));
+    assert!(matches!(receive(chmux::RecvError::Rejected { no_ports: false }), LockError::Dropped));
+    assert!(matches!(connect(chmux::ConnectError::Rejected), LockError::Dropped));
+    assert!(matches!(receive(chmux::RecvError::Rejected { no_ports: true }), LockError::Receive(_)));
+    assert!(matches!(connect(chmux::ConnectError::RemotePortsExhausted), LockError::Connect(_)));
+    assert!(matches!(receive(chmux::RecvError::ChMux), LockError::Receive(_)));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn read_guard_invalidated_when_owner_exits() {
+    crate::init();
+    let ((mut tx, _), (_, mut rx)) = loop_channel::<RwLock<u32>>().await;
+
+    for extract in [false, true] {
+        let owner = Owner::new(29);
+        tx.send(owner.rw_lock()).await.unwrap();
+        let lock = rx.recv().await.unwrap().unwrap();
+        let guard = lock.read().await.unwrap();
+        assert!(!guard.is_invalidated());
+
+        if extract {
+            assert_eq!(owner.into_inner().await, 29);
+        } else {
+            drop(owner);
+        }
+
+        wokio::time::timeout(std::time::Duration::from_secs(2), guard.invalidated()).await.unwrap();
+        assert!(guard.is_invalidated());
+        drop(guard);
+        let read = lock.read().await;
+        assert!(matches!(read, Err(LockError::Dropped)), "read after owner exit (extract={extract}): {read:?}");
+        let write = lock.write().await;
+        assert!(
+            matches!(write, Err(LockError::Dropped)),
+            "write after owner exit (extract={extract}): {write:?}"
+        );
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn immediate_reread_after_invalidation() {
+    crate::init();
+    let ((mut tx, _), (_, mut rx)) = loop_channel::<RwLock<u32>>().await;
+    let owner = Owner::new(0);
+    tx.send(owner.rw_lock()).await.unwrap();
+    let reader = rx.recv().await.unwrap().unwrap();
+
+    // A new read can acquire the cache lock before the invalidation task does.
+    // It must release the old value for the writer to make progress.
+    wokio::time::timeout(std::time::Duration::from_secs(10), async {
+        for expected in 1..=20 {
+            let guard = reader.read().await.unwrap();
+            assert_eq!(*guard, expected - 1);
+            let writer = owner.rw_lock();
+            let update = wokio::spawn(async move {
+                let mut write = writer.write().await.unwrap();
+                *write += 1;
+                write.commit().await.unwrap();
+            });
+            guard.invalidated().await;
+            drop(guard);
+            assert_eq!(*reader.read().await.unwrap(), expected);
+            update.await.unwrap();
+        }
+    })
+    .await
+    .expect("the writer and the next reader must both make progress");
+}
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]

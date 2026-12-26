@@ -64,7 +64,14 @@ use futures::{
     FutureExt, future,
     future::{BoxFuture, MaybeDone},
 };
-use std::{convert::TryFrom, fmt, pin::Pin, sync::Arc};
+use serde::{Deserialize, Serialize};
+use std::{
+    convert::TryFrom,
+    fmt,
+    marker::PhantomData,
+    pin::Pin,
+    sync::{Arc, LazyLock},
+};
 use tokio::sync::Mutex;
 use tracing::Instrument;
 
@@ -157,6 +164,55 @@ impl Drop for Provider {
     }
 }
 
+type RequestSender<Codec> = mpsc::Sender<fw_bin::Sender, Codec, 1>;
+
+/// All local clones share a single request channel until the data arrives.
+#[derive(Clone)]
+enum Source {
+    // Apply the wire codec when taking a sender out of the shared state.
+    Provider(RequestSender<()>),
+    Cached(Arc<DataBuf>),
+}
+
+#[derive(Clone)]
+struct Request<Codec> {
+    source: Arc<std::sync::Mutex<Source>>,
+    _codec: PhantomData<Codec>,
+}
+
+impl<Codec: codec::Codec> Request<Codec> {
+    fn new(tx: RequestSender<Codec>) -> Self {
+        Self { source: Arc::new(std::sync::Mutex::new(Source::Provider(tx.set_codec()))), _codec: PhantomData }
+    }
+
+    fn sender(&self) -> RequestSender<Codec> {
+        let source = self.source.lock().unwrap().clone();
+        match source {
+            Source::Provider(tx) => tx.set_codec(),
+            // Forwarding a fetched blob no longer depends on the original provider.
+            Source::Cached(data) => {
+                let (tx, provider) = LazyBlob::<Codec>::provide(move || Arc::unwrap_or_clone(data).into());
+                provider.keep();
+                tx
+            }
+        }
+    }
+}
+
+impl<Codec: codec::Codec> Serialize for Request<Codec> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.sender().serialize(serializer)
+    }
+}
+
+impl<'de, Codec: codec::Codec> Deserialize<'de> for Request<Codec> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        RequestSender::deserialize(deserializer).map(Self::new)
+    }
+}
+
+type FetchTask = Pin<Box<MaybeDone<BoxFuture<'static, Result<Arc<DataBuf>, FetchError>>>>>;
+
 /// Lazily transferred binary data. 🐡💤
 ///
 /// Allows efficient transmission of large binary data on-demand.
@@ -164,10 +220,9 @@ impl Drop for Provider {
 /// See [module-level documentation](self) for details.
 #[derive(Clone)]
 pub struct LazyBlob<Codec = codec::Default> {
-    req_tx: mpsc::Sender<fw_bin::Sender, Codec, 1>,
+    req_tx: Request<Codec>,
     len: u64,
-    #[allow(clippy::type_complexity)]
-    fetch_task: Arc<Mutex<Option<Pin<Box<MaybeDone<BoxFuture<'static, Result<DataBuf, FetchError>>>>>>>>,
+    fetch_task: Arc<Mutex<Option<FetchTask>>>,
 }
 
 impl<Codec> fmt::Debug for LazyBlob<Codec> {
@@ -179,7 +234,7 @@ impl<Codec> fmt::Debug for LazyBlob<Codec> {
 crate::versioned::compact::impl_struct! {
     LazyBlob<Codec>,
     fields {
-        req_tx: mpsc::Sender<fw_bin::Sender, Codec, 1> => "_0",
+        req_tx: Request<Codec> => "_0",
         len: u64 => "_1",
     }
     default { fetch_task }
@@ -203,11 +258,18 @@ where
     /// Create a new LazyBlob with the specified data and return it together with
     /// its provider.
     pub fn provided(data: Bytes) -> (Self, Provider) {
+        let len = data.len() as _;
+        let (req_tx, provider) = Self::provide(move || data);
+        (Self { req_tx: Request::new(req_tx), len, fetch_task: Default::default() }, provider)
+    }
+
+    fn provide(data: impl FnOnce() -> Bytes + Send + 'static) -> (RequestSender<Codec>, Provider) {
+        // Join cached chunks only if the next endpoint actually requests the data.
+        let data = LazyLock::new(data);
         let (keep_tx, keep_rx) = tokio::sync::oneshot::channel();
         let (req_tx, req_rx) = mpsc::with_local_buffer(1);
         let req_tx = req_tx.set_buffer();
         let mut req_rx = req_rx.set_buffer::<1>();
-        let len = data.len() as _;
 
         wokio::spawn(
             async move {
@@ -248,9 +310,7 @@ where
             .instrument(crate::util::task_span!(::tracing::Level::TRACE, "lazy_blob_provider")),
         );
 
-        let lazy_blob = LazyBlob { req_tx, len, fetch_task: Default::default() };
-        let provider = Provider { keep_tx: Some(keep_tx) };
-        (lazy_blob, provider)
+        (req_tx, Provider { keep_tx: Some(keep_tx) })
     }
 
     /// Returns true if the binary data has zero length.
@@ -266,7 +326,7 @@ where
     }
 
     /// Fetches and caches the binary data from the provider.
-    async fn fetch(&self) -> Result<(), FetchError> {
+    async fn fetch(&self) -> Result<Arc<DataBuf>, FetchError> {
         let mut fetch_task = self.fetch_task.lock().await;
 
         if fetch_task.is_none() {
@@ -275,8 +335,8 @@ where
             *fetch_task = Some(Box::pin(future::maybe_done(
                 async move {
                     let (fw_tx, fw_rx) = fw_bin::channel();
-                    let _ = req_tx.send(fw_tx).await;
-                    match fw_rx.into_inner().await {
+                    let _ = req_tx.sender().send(fw_tx).await;
+                    let data = match fw_rx.into_inner().await {
                         Some(fw_bin::InnerReceiver::Local(data)) => Ok(data.into()),
                         Some(fw_bin::InnerReceiver::Remote(bin_rx)) => {
                             let mut rx = bin_rx.into_inner().await.map_err(FetchError::Connect)?;
@@ -284,15 +344,19 @@ where
                             rx.recv().await.map_err(FetchError::Receive)?.ok_or(FetchError::Dropped)
                         }
                         None => Err(FetchError::Dropped),
-                    }
+                    }?;
+                    // Release the upstream sender only once we have received the entire blob.
+                    let data = Arc::new(data);
+                    *req_tx.source.lock().unwrap() = Source::Cached(data.clone());
+                    Ok(data)
                 }
                 .boxed(),
             )));
         }
 
-        fetch_task.as_mut().unwrap().await;
-
-        Ok(())
+        let task = fetch_task.as_mut().unwrap();
+        task.as_mut().await;
+        task.as_mut().output_mut().unwrap().clone()
     }
 
     /// Returns a shared reference to the binary data.
@@ -300,29 +364,17 @@ where
     /// The binary data is fetched when this function is first called and
     /// then cached locally.
     pub async fn get(&self) -> Result<DataBuf, FetchError> {
-        self.fetch().await?;
-
-        let mut res = self.fetch_task.lock().await;
-        res.as_mut().unwrap().as_mut().output_mut().unwrap().clone()
+        Ok((*self.fetch().await?).clone())
     }
 
     /// Returns the binary data.
     ///
     /// The binary data is fetched when not already cached by a previous
     /// call to [get](Self::get).
-    pub async fn into_inner(mut self) -> Result<DataBuf, FetchError> {
-        self.fetch().await?;
-
-        match Arc::try_unwrap(self.fetch_task) {
-            Ok(fetch_task) => {
-                let mut res = fetch_task.lock().await;
-                res.as_mut().unwrap().as_mut().take_output().unwrap()
-            }
-            Err(shared_fetch_task) => {
-                self.fetch_task = shared_fetch_task;
-                self.get().await
-            }
-        }
+    pub async fn into_inner(self) -> Result<DataBuf, FetchError> {
+        let data = self.fetch().await?;
+        drop(self);
+        Ok(Arc::unwrap_or_clone(data))
     }
 }
 

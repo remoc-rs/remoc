@@ -251,6 +251,68 @@ async fn incremental() {
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn retain_mirrors_edits_to_kept_values() {
+    let mut obs: ObservableHashMap<u32, u32> = HashMap::from([(1, 10), (2, 20)]).into();
+    let mut mirror = obs.subscribe(8).mirror(2);
+
+    obs.retain(|key, value| {
+        *value += 1;
+        *key == 1
+    });
+    obs.done();
+
+    while !mirror.borrow_and_update().await.unwrap().is_done() {
+        mirror.changed().await;
+    }
+    assert_eq!(mirror.detach().await, HashMap::from([(1, 11)]));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn incremental_mirror_after_done() {
+    let mut obs: ObservableHashMap<u32, u32> = ObservableHashMap::new();
+    obs.extend([(1, 10), (2, 20), (3, 30)]);
+    obs.done();
+
+    let mut mirror = obs.subscribe_incremental(8).mirror(3);
+    while !mirror.borrow_and_update().await.unwrap().is_done() {
+        mirror.changed().await;
+    }
+    let view = mirror.borrow().await.unwrap();
+    assert!(view.is_complete());
+    assert_eq!(*view, *obs);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_oversized_snapshot() {
+    let mut obs: ObservableHashMap<u32, u32> = ObservableHashMap::new();
+    obs.extend([(1, 10), (2, 20), (3, 30)]);
+
+    let mirror = obs.subscribe(8).mirror(2);
+    assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(2))));
+    assert!(mirror.detach().await.is_empty());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_growth_before_applying_it() {
+    let mut obs: ObservableHashMap<u32, u32> = ObservableHashMap::new();
+    obs.insert(1, 10);
+    let mut mirror = obs.subscribe(8).mirror(1);
+
+    obs.insert(1, 11);
+    mirror.changed().await;
+    assert_eq!(mirror.borrow().await.unwrap().get(&1), Some(&11));
+
+    obs.insert(2, 20);
+    mirror.changed().await;
+    assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(1))));
+    assert_eq!(mirror.detach().await, HashMap::from([(1, 11)]));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn mirrored_subscribe() {
     let mut obs: ObservableHashMap<_, _, remoc::codec::Default> = ObservableHashMap::new();
     for i in 0..100 {

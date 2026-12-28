@@ -267,3 +267,49 @@
 //! [`Client::set_stop_on_error`](super::Client::set_stop_on_error) to have the server stop
 //! serving once one of this client's calls returns an error, so that the calls queued
 //! behind it fail as well.
+
+use super::{PipelinableResponse, ReqReceiver, ServerBase};
+use crate::rch::mpsc;
+use tracing::Instrument;
+
+/// Attaches the returned client, or rejects the queued calls if opening failed.
+#[doc(hidden)]
+pub fn start<R, Codec>(result: R, mut req_rx: R::ReqReceiver) -> R::WithoutValue
+where
+    R: PipelinableResponse,
+    R::ReqReceiver: ReqReceiver<Codec> + ServerBase<Client = R::Client> + 'static,
+    R::Client: Send + 'static,
+{
+    match result.split() {
+        Ok(client) => {
+            super::spawn(
+                async move {
+                    let _ = req_rx.forward(client).await;
+                }
+                .instrument(super::pipeline_forward_span()),
+            );
+            R::without_value()
+        }
+        Err(err) => {
+            req_rx.reject();
+            err
+        }
+    }
+}
+
+/// Stop new requests and drain those already queued or in transit. Simply
+/// dropping their responders would look like an accepted call losing its reply.
+#[doc(hidden)]
+pub fn reject<T: Send + 'static, Codec: Send + 'static>(mut rx: mpsc::Receiver<T, Codec>, reject: fn(T)) {
+    rx.close();
+    super::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(Some(req)) => reject(req),
+                Ok(None) => break,
+                Err(err) if err.is_disconnected() => break,
+                Err(_) => continue,
+            }
+        }
+    });
+}

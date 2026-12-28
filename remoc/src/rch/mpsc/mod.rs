@@ -336,7 +336,7 @@ pub(crate) fn send_req<T>(value: Result<T, RecvError>) -> (SendReq<T>, Sending<T
     (this, sent)
 }
 
-trait ErasedMpscRx {
+pub(super) trait ErasedMpscRx {
     fn recv_erased(&'_ mut self) -> BoxFuture<'_, Option<Box<dyn ErasedSendReq + Send>>>;
 }
 
@@ -529,10 +529,12 @@ async fn recv_impl(
         ),
     };
 
-    // Process events.
-    loop {
-        let recv_task = async {
-            match &mut base_rxs {
+    // Keep the pending delivery alive while handling the back channel. A
+    // graceful close must reach the sender even if the local queue is full,
+    // and the receiver must still be able to drain data already in flight.
+    let deliver = async {
+        loop {
+            let received = match &mut base_rxs {
                 BaseRxs::Single(remote_rx) => remote_rx.recv_erased().await,
                 BaseRxs::Multi(rxs) => {
                     let res = rxs
@@ -544,9 +546,26 @@ async fn recv_impl(
                     rxs.rotate_left(1);
                     res
                 }
+            };
+            match received {
+                Ok(Some(value)) => {
+                    if tx.send(value).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    let disconnected = err.is_disconnected();
+                    if tx.send_err(RecvError::Receive(err)).await.is_err() || disconnected {
+                        break;
+                    }
+                }
             }
-        };
+        }
+    };
+    futures::pin_mut!(deliver);
 
+    loop {
         tokio::select! {
             biased;
 
@@ -577,23 +596,7 @@ async fn recv_impl(
                 }
             }
 
-            // Data received from remote endpoint.
-            res = recv_task => {
-                match res {
-                    Ok(Some(value)) => {
-                        if tx.send(value).await.is_err() {
-                            break
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        let is_disconnected_err = err.is_disconnected();
-                        if tx.send_err(RecvError::Receive(err)).await.is_err() || is_disconnected_err {
-                            break
-                        }
-                    }
-                }
-            }
+            () = &mut deliver => break,
         }
     }
 }

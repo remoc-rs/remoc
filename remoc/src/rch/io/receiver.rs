@@ -11,12 +11,14 @@ use tokio::io::AsyncRead;
 use tokio_util::sync::ReusableBoxFuture;
 
 use super::{SizeInfo, bin, oneshot};
-use crate::{chmux::DataBuf, codec};
+use crate::{chmux::DataBuf, codec, rch::base::PortSerializer};
 
 /// An I/O channel receiver that implements [`AsyncRead`].
 ///
 /// Reads binary data from the underlying channel.
 /// Tracks bytes read and verifies size on completion.
+/// Forwarding after a read preserves the position and any unread buffered data.
+/// The receiving endpoint must support forwarding partially read streams.
 pub struct Receiver<Codec = codec::Default> {
     /// The underlying binary channel receiver. Uses Mutex for serialization with &self.
     bin_receiver: Mutex<Option<bin::Receiver>>,
@@ -36,6 +38,7 @@ enum ReceiverState {
     Idle,
     Receiving(ReusableBoxFuture<'static, Result<(Option<DataBuf>, bin::Receiver), io::Error>>),
     VerifyingSize(ReusableBoxFuture<'static, Result<u64, io::Error>>),
+    Failed(ErrorKind),
 }
 
 impl<Codec> fmt::Debug for Receiver<Codec> {
@@ -48,20 +51,39 @@ impl<Codec> fmt::Debug for Receiver<Codec> {
     }
 }
 
+/// Keep the original two size variants for untouched receivers. Adding a field to
+/// TransportedReceiver would change their layout with positional codecs.
+#[derive(Debug)]
+enum TransportedSize<Codec> {
+    Determined(u64),
+    Undetermined(oneshot::Receiver<u64, Codec>),
+    Partial(SizeInfo<Codec>, u64),
+}
+
+crate::versioned::compact::impl_enum! {
+    TransportedSize<Codec>,
+    variants {
+        Determined(size: u64) => "_0",
+        Undetermined(rx: oneshot::Receiver<u64, Codec>) => "_1",
+        Partial(size: SizeInfo<Codec>, bytes_read: u64) => "_2",
+    }
+    where Codec: codec::Codec
+}
+
 /// A receiver in transport.
 #[derive(Debug)]
 struct TransportedReceiver<Codec> {
     /// The underlying binary receiver.
     bin_receiver: bin::Receiver,
     /// Size info for transport.
-    size: SizeInfo<Codec>,
+    size: TransportedSize<Codec>,
 }
 
 crate::versioned::compact::impl_struct! {
     TransportedReceiver<Codec>,
     fields {
         bin_receiver: bin::Receiver => "_0",
-        size: SizeInfo<Codec> => "_1",
+        size: TransportedSize<Codec> => "_1",
     }
     where Codec: codec::Codec
 }
@@ -117,14 +139,36 @@ async fn receive_size<Codec: codec::Codec>(size_rx: oneshot::Receiver<u64, Codec
     size_rx.await.map_err(|e| io::Error::new(ErrorKind::UnexpectedEof, e.to_string()))
 }
 
+/// Send the unread part of the current message before forwarding subsequent messages.
+/// Keep the data on the binary channel so it does not count against the enclosing item's size limit.
+async fn forward(rx: bin::Receiver, buffered: Option<DataBuf>, tx: bin::Sender) {
+    let Ok(mut rx) = rx.into_inner().await else { return };
+    let Ok(mut tx) = tx.into_inner().await else { return };
+    if let Some(data) = buffered
+        && data.has_remaining()
+        && tx.send(data.into()).await.is_err()
+    {
+        return;
+    }
+    if let Err(err) = rx.forward(&mut tx).await {
+        tracing::debug!("forwarding I/O channel failed: {err}");
+    }
+}
+
 impl<Codec> Receiver<Codec>
 where
     Codec: codec::Codec,
 {
     /// Polls to complete any pending receive or verify operation.
     fn poll_complete(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let ReceiverState::Failed(kind) = self.state {
+            return Poll::Ready(Err(kind.into()));
+        }
+
         if let ReceiverState::Receiving(ref mut fut) = self.state {
-            let (data, bin_receiver) = ready!(fut.poll(cx))?;
+            let result = ready!(fut.poll(cx));
+            let (data, bin_receiver) =
+                result.inspect_err(|err| self.state = ReceiverState::Failed(err.kind()))?;
             // Only keep bin_receiver if we got data; on EOF (None) we won't need it
             if data.is_some() {
                 *self.bin_receiver.lock().unwrap() = Some(bin_receiver);
@@ -134,7 +178,8 @@ where
         }
 
         if let ReceiverState::VerifyingSize(ref mut fut) = self.state {
-            let expected_size = ready!(fut.poll(cx))?;
+            let result = ready!(fut.poll(cx));
+            let expected_size = result.inspect_err(|err| self.state = ReceiverState::Failed(err.kind()))?;
             self.state = ReceiverState::Idle;
 
             // Store the received size
@@ -228,9 +273,13 @@ where
                         to_copy = to_copy.min(remaining as usize);
                     }
 
+                    // A forwarded stream can start at any u64 position supplied by the peer.
+                    this.bytes_read = this
+                        .bytes_read
+                        .checked_add(to_copy as u64)
+                        .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "stream position exceeds u64"))?;
                     buf.put_slice(&chunk[..to_copy]);
                     data_buf.advance(to_copy);
-                    this.bytes_read += to_copy as u64;
                     return Poll::Ready(Ok(()));
                 } else {
                     this.current_buf = None;
@@ -267,7 +316,18 @@ where
             .take()
             .ok_or_else(|| serde::ser::Error::custom("cannot serialize: size info already consumed"))?;
 
-        TransportedReceiver::<Codec> { bin_receiver, size }.serialize(serializer)
+        let (bin_receiver, size) = if self.bytes_read == 0 && self.current_buf.is_none() {
+            let size = match size {
+                SizeInfo::Determined(size) => TransportedSize::Determined(size),
+                SizeInfo::Undetermined(rx) => TransportedSize::Undetermined(rx),
+            };
+            (bin_receiver, size)
+        } else {
+            let (tx, rx) = bin::channel();
+            PortSerializer::spawn(forward(bin_receiver, self.current_buf.clone(), tx))?;
+            (rx, TransportedSize::Partial(size, self.bytes_read))
+        };
+        TransportedReceiver { bin_receiver, size }.serialize(serializer)
     }
 }
 
@@ -279,7 +339,19 @@ where
     where
         D: serde::Deserializer<'de>,
     {
-        let transported: TransportedReceiver<Codec> = TransportedReceiver::deserialize(deserializer)?;
-        Ok(Self::new(transported.bin_receiver, transported.size))
+        let TransportedReceiver { bin_receiver, size } = TransportedReceiver::deserialize(deserializer)?;
+        let (size, bytes_read) = match size {
+            TransportedSize::Determined(size) => (SizeInfo::Determined(size), 0),
+            TransportedSize::Undetermined(rx) => (SizeInfo::Undetermined(rx), 0),
+            TransportedSize::Partial(size, bytes_read) => (size, bytes_read),
+        };
+        if let SizeInfo::Determined(total) = size
+            && bytes_read > total
+        {
+            return Err(serde::de::Error::custom("stream position exceeds declared size"));
+        }
+        let mut receiver = Self::new(bin_receiver, size);
+        receiver.bytes_read = bytes_read;
+        Ok(receiver)
     }
 }

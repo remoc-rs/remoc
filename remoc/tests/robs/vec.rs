@@ -258,6 +258,53 @@ async fn incremental() {
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn incremental_mirror_after_done() {
+    let mut obs: ObservableVec<u32> = ObservableVec::new();
+    obs.extend([1, 2, 3]);
+    obs.done();
+
+    let mut mirror = obs.subscribe_incremental(8).mirror(3);
+    while !mirror.borrow_and_update().await.unwrap().is_done() {
+        mirror.changed().await;
+    }
+    let view = mirror.borrow().await.unwrap();
+    assert!(view.is_complete());
+    assert_eq!(*view, *obs);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_oversized_snapshot() {
+    let mut obs: ObservableVec<u32> = ObservableVec::new();
+    obs.extend([1, 2, 3]);
+
+    let mirror = obs.subscribe(8).mirror(2);
+    assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(2))));
+    assert!(mirror.detach().await.is_empty());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn mirror_rejects_growth_before_applying_it() {
+    let changes: [fn(&mut ObservableVec<u32>); 3] = [|v| v.insert(0, 2), |v| v.resize(2, 2), |v| v.push(2)];
+
+    for change in changes {
+        let mut obs: ObservableVec<u32> = ObservableVec::new();
+        obs.extend([1]);
+        let mut mirror = obs.subscribe(8).mirror(1);
+        let mut sub = mirror.subscribe(8).await.unwrap();
+        assert_eq!(sub.take_initial().unwrap(), [1]);
+
+        change(&mut obs);
+        mirror.changed().await;
+        assert!(matches!(mirror.borrow().await, Err(RecvError::MaxSizeExceeded(1))));
+        assert_eq!(mirror.detach().await, [1]);
+        assert!(matches!(sub.recv().await, Err(RecvError::Closed)));
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn mirrored_subscribe() {
     let mut obs: ObservableVec<_, remoc::codec::Default> = ObservableVec::new();
     for i in 0..100 {

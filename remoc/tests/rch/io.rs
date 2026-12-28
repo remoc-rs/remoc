@@ -1,7 +1,6 @@
 //! Tests for the io channel.
 //!
-//! Like the bin channel, at least one end of the io channel must be remote.
-//! These tests send the receiver to remote and keep the sender local.
+//! Most tests send the receiver to a remote endpoint and keep the sender local.
 
 use rand::{Rng, RngExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -227,6 +226,8 @@ async fn sized_send_less_than_announced_sender_shutdown() {
     assert!(result.is_err(), "shutdown with insufficient data should fail");
     let err = result.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(tx.expected_size(), Some(100));
+    assert_eq!(tx.shutdown().await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
 
     read_task.await.unwrap();
 }
@@ -281,6 +282,51 @@ async fn unsized_no_shutdown() {
     assert!(result.is_err(), "receiver should fail without proper shutdown");
     let err = result.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert_eq!(rx.read(&mut [0]).await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn shutdown_after_failed_flush() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+    let (mut tx, rx) = io::channel();
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+
+    tx.write_all(b"a").await.unwrap();
+    tx.flush().await.unwrap();
+    assert_eq!(rx.read_u8().await.unwrap(), b'a');
+    drop(rx);
+
+    // The peer's close can take effect after some more writes have been buffered.
+    let failure = wokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            tx.write_all(&[0; 8192]).await.unwrap();
+            if let Err(err) = tx.flush().await {
+                break err.kind();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(tx.shutdown().await.unwrap_err().kind(), failure);
+    assert_eq!(tx.flush().await.unwrap_err().kind(), failure);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn retry_after_failed_connect() {
+    crate::init();
+    let (tx, mut rx): (_, io::Receiver) = io::channel();
+    drop(tx);
+    let failure = rx.read(&mut [0]).await.unwrap_err().kind();
+    assert_eq!(rx.read(&mut [0]).await.unwrap_err().kind(), failure);
+
+    let (mut tx, rx): (io::Sender, _) = io::channel();
+    drop(rx);
+    let failure = tx.write_all(b"a").await.unwrap_err().kind();
+    assert_eq!(tx.write_all(b"b").await.unwrap_err().kind(), failure);
 }
 
 // ============================================================================
@@ -448,6 +494,82 @@ async fn bytes_tracking() {
 // ============================================================================
 // Forwarding
 // ============================================================================
+
+async fn forward_after_read(mut tx: io::Sender, rx: io::Receiver, first_write: usize) {
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+    let ((mut c_tx, _), (_, mut d_rx)) = loop_channel::<io::Receiver>().await;
+    let size = tx.expected_size();
+    let data = b"abcdefgh";
+
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+    tx.write_all(&data[..first_write]).await.unwrap();
+    tx.flush().await.unwrap();
+    let mut prefix = [0; 3];
+    rx.read_exact(&mut prefix).await.unwrap();
+    assert_eq!(&prefix, b"abc");
+
+    c_tx.send(rx).await.unwrap();
+    let mut rx = d_rx.recv().await.unwrap().unwrap();
+    assert_eq!(rx.bytes_received(), 3);
+    assert_eq!(rx.size(), size);
+    assert_eq!(rx.remaining(), size.map(|_| 5));
+
+    tx.write_all(&data[first_write..]).await.unwrap();
+    tx.shutdown().await.unwrap();
+    let mut tail = Vec::new();
+    rx.read_to_end(&mut tail).await.unwrap();
+    assert_eq!(tail, b"defgh");
+    assert_eq!(rx.bytes_received(), 8);
+    assert_eq!(rx.size(), Some(8));
+    assert_eq!(rx.remaining(), Some(0));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sized_forward_after_read() {
+    crate::init();
+    // Stop at a write boundary, inside a write followed by more data, or inside the last write.
+    for first_write in [3, 5, 8] {
+        let (tx, rx) = io::sized(8);
+        forward_after_read(tx, rx, first_write).await;
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn unsized_forward_after_read() {
+    crate::init();
+    for first_write in [3, 5, 8] {
+        let (tx, rx) = io::channel();
+        forward_after_read(tx, rx, first_write).await;
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn forward_after_local_read() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+    let (mut tx, mut rx) = io::channel();
+    let ((), prefix) = tokio::join!(
+        async {
+            tx.write_all(b"abc").await.unwrap();
+            tx.flush().await.unwrap();
+        },
+        rx.read_u8()
+    );
+    assert_eq!(prefix.unwrap(), b'a');
+
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+    tx.write_all(b"de").await.unwrap();
+    tx.shutdown().await.unwrap();
+    let mut tail = Vec::new();
+    rx.read_to_end(&mut tail).await.unwrap();
+    assert_eq!(tail, b"bcde");
+    assert_eq!(rx.bytes_received(), 5);
+}
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]

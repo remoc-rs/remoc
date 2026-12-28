@@ -155,6 +155,19 @@ impl From<oneshot::RecvError> for CallError {
 
 impl Error for CallError {}
 
+/// Stop polling the invocation as soon as the caller no longer wants its result.
+async fn respond<R: crate::RemoteSend, Codec: crate::codec::Codec>(
+    result_tx: oneshot::Sender<R, Codec>, call: impl Future<Output = R>,
+) {
+    tokio::select! {
+        biased;
+        () = result_tx.closed() => (),
+        result = call => {
+            let _ = result_tx.send(result);
+        }
+    }
+}
+
 /// Generate argument call stubs.
 macro_rules! arg_stub {
     ($name:ident, $fn_type:ident, $provider_type:ident, $new:ident, $provided:ident, ( $( $self_prefix:tt )* ), $( $arg:ident : $arg_type:ident ),*) => {

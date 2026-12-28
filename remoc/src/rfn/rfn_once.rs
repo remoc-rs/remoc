@@ -141,8 +141,7 @@ where
                     req_res = request_rx => {
                         if let Ok(RFnRequest {argument, result_tx, tracing}) = req_res {
                             let span = task_settings.lock().unwrap().server_span::<A>("RFnOnce", tracing.as_ref());
-                            let result = fun(argument).instrument(span).await;
-                            let _ = result_tx.send(result);
+                            super::respond(result_tx, async { fun(argument).await }).instrument(span).await;
                         }
                     }
                 }

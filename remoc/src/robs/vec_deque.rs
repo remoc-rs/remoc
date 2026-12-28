@@ -748,16 +748,16 @@ where
                 self.complete = true;
             }
             VecDequeEvent::PushBack(v) => {
-                self.v.push_back(v);
-                if self.v.len() > self.max_size {
+                if self.v.len() >= self.max_size {
                     return Err(RecvError::MaxSizeExceeded(self.max_size));
                 }
+                self.v.push_back(v);
             }
             VecDequeEvent::PushFront(v) => {
-                self.v.push_front(v);
-                if self.v.len() > self.max_size {
+                if self.v.len() >= self.max_size {
                     return Err(RecvError::MaxSizeExceeded(self.max_size));
                 }
+                self.v.push_front(v);
             }
             VecDequeEvent::PopBack => {
                 self.v.pop_back();
@@ -768,6 +768,9 @@ where
             VecDequeEvent::Insert(i, v) => {
                 if i > self.v.len() {
                     return Err(RecvError::InvalidIndex(i));
+                }
+                if self.v.len() >= self.max_size {
+                    return Err(RecvError::MaxSizeExceeded(self.max_size));
                 }
                 self.v.insert(i, v);
             }
@@ -796,6 +799,9 @@ where
                 self.v.swap_remove_front(i);
             }
             VecDequeEvent::Resize(l, v) => {
+                if l > self.max_size {
+                    return Err(RecvError::MaxSizeExceeded(self.max_size));
+                }
                 self.v.resize(l, v);
             }
             VecDequeEvent::Truncate(l) => {
@@ -1027,25 +1033,31 @@ where
     /// Mirror the VecDeque that this subscription is observing.
     ///
     /// `max_size` specifies the maximum allowed size of the mirrored collection.
-    /// If this size is reached, processing of events is stopped and
-    /// [RecvError::MaxSizeExceeded] is returned.
+    /// If the initial snapshot or an update would exceed this size, the mirror
+    /// stops before applying it and reports [RecvError::MaxSizeExceeded].
     pub fn mirror(mut self, max_size: usize) -> MirroredVecDeque<T, Codec> {
         let (tx, _rx) = rch::broadcast::channel::<_, _, { rch::DEFAULT_BUFFER }>(1);
         let (changed_tx, changed_rx) = watch::channel(());
         let (dropped_tx, mut dropped_rx) = oneshot::channel();
 
         // Build initial state.
+        let initial = self.take_initial().unwrap_or_default();
+        let oversized = initial.len() > max_size;
+        let complete = self.is_complete();
         let inner = Arc::new(RwLock::new(Some(MirroredVecDequeInner {
-            v: self.take_initial().unwrap_or_default(),
-            complete: self.is_complete(),
-            done: self.is_done(),
-            error: None,
+            v: if oversized { VecDeque::new() } else { initial },
+            complete,
+            done: complete && self.is_done(),
+            error: oversized.then_some(RecvError::MaxSizeExceeded(max_size)),
             max_size,
         })));
-        let inner_task = inner.clone();
+        let mirror = MirroredVecDeque { inner, tx: tx.downgrade(), changed_rx, _dropped_tx: dropped_tx };
+        if oversized {
+            return mirror;
+        }
 
         // Process change events.
-        let tx_send = tx.clone();
+        let inner_task = mirror.inner.clone();
         wokio::spawn(
             async move {
                 loop {
@@ -1065,13 +1077,14 @@ where
 
                     match event {
                         Ok(Some(event)) => {
-                            if tx_send.receiver_count() > 0 {
-                                let _ = tx_send.send(event.clone());
-                            }
-
+                            let forward = (tx.receiver_count() > 0).then(|| event.clone());
                             if let Err(err) = inner.handle_event(event) {
                                 inner.error = Some(err);
                                 return;
+                            }
+
+                            if let Some(event) = forward {
+                                let _ = tx.send(event);
                             }
 
                             if inner.done {
@@ -1089,7 +1102,7 @@ where
             .instrument(crate::util::task_span!(::tracing::Level::TRACE, "robs_mirror")),
         );
 
-        MirroredVecDeque { inner, tx: tx.downgrade(), changed_rx, _dropped_tx: dropped_tx }
+        mirror
     }
 }
 

@@ -204,11 +204,11 @@ where
                                     let fun_task = fun.clone();
                                     let semaphore = semaphore.clone();
                                     let span = task_settings.lock().unwrap().server_span::<A>("RFn", tracing.as_ref());
-                                    wokio::spawn(async move {
+                                    let call = async move {
                                         let _permit = semaphore.acquire().await.ok();
-                                        let result = fun_task(argument).await;
-                                        let _ = result_tx.send(result);
-                                    }.instrument(span));
+                                        fun_task(argument).await
+                                    };
+                                    wokio::spawn(super::respond(result_tx, call).instrument(span));
                                 }
                                 Ok(None) => break,
                                 Err(err) if err.is_disconnected() => break,

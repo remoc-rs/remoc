@@ -11,6 +11,7 @@ use tokio_util::sync::ReusableBoxFuture;
 use super::{
     super::{DEFAULT_BUFFER, DEFAULT_MAX_ITEM_SIZE, base, mpsc},
     BroadcastMsg,
+    queue::Input,
 };
 use crate::{RemoteSend, chmux, codec};
 
@@ -249,13 +250,13 @@ pub struct Receiver<
     const BUFFER: usize = DEFAULT_BUFFER,
     const MAX_ITEM_SIZE: usize = DEFAULT_MAX_ITEM_SIZE,
 > {
-    rx: mpsc::Receiver<BroadcastMsg<T>, Codec, BUFFER, MAX_ITEM_SIZE>,
+    rx: Input<T, Codec, BUFFER, MAX_ITEM_SIZE>,
 }
 
 crate::versioned::compact::impl_struct! {
     Receiver<T, Codec; const BUFFER: usize, const MAX_ITEM_SIZE: usize>,
     fields {
-        rx: mpsc::Receiver<BroadcastMsg<T>, Codec, BUFFER, MAX_ITEM_SIZE> => "_0",
+        rx: Input<T, Codec, BUFFER, MAX_ITEM_SIZE> => "_0",
     }
     where T: RemoteSend, Codec: codec::Codec
 }
@@ -273,7 +274,7 @@ where
     T: RemoteSend,
     Codec: codec::Codec,
 {
-    pub(crate) fn new(rx: mpsc::Receiver<BroadcastMsg<T>, Codec, BUFFER, MAX_ITEM_SIZE>) -> Self {
+    pub(super) fn new(rx: Input<T, Codec, BUFFER, MAX_ITEM_SIZE>) -> Self {
         Self { rx }
     }
 
@@ -324,7 +325,7 @@ where
 
     /// The maximum item size in bytes.
     pub fn max_item_size(&self) -> usize {
-        self.rx.max_item_size()
+        self.rx.transport.max_item_size()
     }
 
     /// Sets the maximum item size in bytes.
@@ -340,7 +341,7 @@ where
     /// items will succeed but receiving will fail with a
     /// [MaxItemSizeExceeded error](base::RecvError::MaxItemSizeExceeded).
     pub fn remote_max_item_size(&self) -> Option<usize> {
-        self.rx.remote_max_item_size()
+        self.rx.transport.remote_max_item_size()
     }
 }
 

@@ -49,6 +49,39 @@ async fn events() {
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn closed_when_subscribers_leave_or_finish() {
+    let mut list: ObservableList<u32> = ObservableList::new();
+    list.push(1);
+    let mut first = list.subscribe();
+    assert_eq!(first.recv_item().await.unwrap(), Some(1));
+    drop(first);
+    wokio::time::timeout(Duration::from_secs(5), list.closed()).await.unwrap();
+    assert!(list.is_closed());
+
+    let mut second = list.subscribe();
+    let mut third = list.subscribe();
+    assert_eq!(second.recv_item().await.unwrap(), Some(1));
+    assert_eq!(third.recv_item().await.unwrap(), Some(1));
+    list.done();
+    assert_eq!(second.recv_item().await.unwrap(), None);
+    assert_eq!(third.recv_item().await.unwrap(), None);
+    wokio::time::timeout(Duration::from_secs(5), list.closed()).await.unwrap();
+    assert_eq!(list.subscriber_count(), 0);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn detach_after_size_error_keeps_last_valid_list() {
+    let mut list: ObservableList<u32> = vec![1].into();
+    let mut mirror = list.subscribe().mirror(1);
+    list.push(2);
+    list.done();
+    assert!(matches!(mirror.done().await, Err(RecvError::MaxSizeExceeded(1))));
+    assert_eq!(mirror.detach().await, [1]);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn events_incremental() {
     let hs = vec![0u32, 1, 2];
     let mut obs: ObservableList<_, remoc::codec::Default> = ObservableList::from(hs.clone());

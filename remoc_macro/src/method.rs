@@ -555,17 +555,8 @@ impl TraitMethod {
         );
 
         let body = quote! {
-            ::remoc::rtc::Call::ready(#full_name, async {
-                let __client = self.#ident(#call_args).await?;
-                ::remoc::rtc::spawn(::remoc::rtc::Instrument::instrument(
-                    async move {
-                        let mut __req_rx = __req_rx;
-                        let _ = ::remoc::rtc::ReqReceiver::forward(&mut __req_rx, __client).await;
-                    },
-                    ::remoc::rtc::pipeline_forward_span(),
-                ));
-                ::std::result::Result::Ok(())
-            }.await)
+            let result = self.#ident(#call_args).await;
+            ::remoc::rtc::Call::ready(#full_name, ::remoc::rtc::pipelining::start(result, __req_rx))
         };
 
         if impl_future {
@@ -895,21 +886,10 @@ impl TraitMethod {
                 ::remoc::rtc::monitor::CallDecision::Drop => return Err(::remoc::rtc::CallError::Dropped.into()),
             };
 
-            self.req_tx.send(req).await.map_err(::remoc::rtc::CallError::from)?;
-
-            match response_rx.await {
-                Ok(response) => {
-                    let response: #ret_ty = ::std::convert::Into::into(response);
-                    if response.is_err() {
-                        guard.failed();
-                    }
-                    response
-                }
-                Err(err) => {
-                    guard.response_failed(&err);
-                    Err(::remoc::rtc::CallError::from(err).into())
-                }
-            }
+            let sending = self.req_tx.send(req).await
+                .inspect_err(|_| guard.failed())
+                .map_err(::remoc::rtc::CallError::from)?;
+            ::remoc::rtc::receive_response::<#ret_ty, _, _>(sending, response_rx, guard).await
         };
 
         // A traced method runs the call within its span.
@@ -987,12 +967,13 @@ impl TraitMethod {
                 }
             };
 
-            if let ::std::result::Result::Err(err) = self.req_tx.send(req).await {
-                return ::remoc::rtc::Call::ready(
+            let sending = match self.req_tx.send(req).await.inspect_err(|_| guard.failed()) {
+                ::std::result::Result::Ok(sending) => sending,
+                ::std::result::Result::Err(err) => return ::remoc::rtc::Call::ready(
                     #full_name,
                     ::remoc::rtc::Response::from_call_error(::remoc::rtc::CallError::from(err))
-                );
-            }
+                ),
+            };
 
             ::remoc::rtc::Call::pending(#full_name, #response)
         };
@@ -1013,21 +994,7 @@ impl TraitMethod {
     /// For a traced call it runs within the span of the call.
     fn response_future(ret_ty: &TokenStream, traced: bool) -> TokenStream {
         let response = quote! {
-            async move {
-                match response_rx.await {
-                    Ok(response) => {
-                        let response: #ret_ty = ::std::convert::Into::into(response);
-                        if ::remoc::rtc::Response::is_error(&response) {
-                            guard.failed();
-                        }
-                        response
-                    }
-                    Err(err) => {
-                        guard.response_failed(&err);
-                        ::remoc::rtc::Response::from_call_error(::remoc::rtc::CallError::from(err))
-                    }
-                }
-            }
+            ::remoc::rtc::receive_response::<#ret_ty, _, _>(sending, response_rx, guard)
         };
 
         if traced {
@@ -1109,11 +1076,13 @@ impl TraitMethod {
                 }
             };
 
-            if let ::std::result::Result::Err(err) = self.req_tx.send(req).await {
-                return ::remoc::rtc::Call::ready(#full_name, ::remoc::rtc::Response::from_call_error(
-                    ::remoc::rtc::CallError::from(err),
-                ));
-            }
+            let sending = match self.req_tx.send(req).await.inspect_err(|_| guard.failed()) {
+                ::std::result::Result::Ok(sending) => sending,
+                ::std::result::Result::Err(err) => return ::remoc::rtc::Call::ready(
+                    #full_name,
+                    ::remoc::rtc::Response::from_call_error(::remoc::rtc::CallError::from(err))
+                ),
+            };
 
             ::remoc::rtc::Call::pending(#full_name, #response)
         };

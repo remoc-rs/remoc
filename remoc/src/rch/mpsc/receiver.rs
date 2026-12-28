@@ -726,6 +726,20 @@ where
     where
         S: serde::Serializer,
     {
+        self.serialize_with_source(serializer, None)
+    }
+}
+
+impl<T, Codec, const BUFFER: usize, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, BUFFER, MAX_ITEM_SIZE>
+where
+    T: RemoteSend,
+    Codec: codec::Codec,
+{
+    /// A broadcast subscription supplies its own bounded queue so that the
+    /// transport can pull directly from it without buffering a second time.
+    pub(in crate::rch) fn serialize_with_source<S: serde::Serializer>(
+        &self, serializer: S, source: Option<Box<dyn super::ErasedMpscRx + Send>>,
+    ) -> Result<S::Ok, S::Error> {
         // Register successor of this receiver.
         let (successor_tx, successor_rx) = tokio::sync::oneshot::channel();
         *self.successor_tx.lock().unwrap() = Some(successor_tx);
@@ -771,7 +785,7 @@ where
 
             super::send_impl(
                 ErasedSerializer::new::<CompactResult<T, RecvError>, Codec>(),
-                Box::new(rx),
+                source.unwrap_or_else(|| Box::new(rx)),
                 raw_txs,
                 raw_rx,
                 remote_send_err_tx,

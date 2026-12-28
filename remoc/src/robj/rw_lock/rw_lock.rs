@@ -61,7 +61,13 @@ impl fmt::Display for LockError {
 impl From<oneshot::RecvError> for LockError {
     fn from(err: oneshot::RecvError) -> Self {
         match err {
-            oneshot::RecvError::Closed => Self::Dropped,
+            // A request in flight when the owner exits can have its reply
+            // channel rejected before it is opened, or closed after opening.
+            oneshot::RecvError::Closed
+            | oneshot::RecvError::Connect(chmux::ConnectError::Rejected)
+            | oneshot::RecvError::Receive(base::RecvError::Receive(chmux::RecvError::Rejected {
+                no_ports: false,
+            })) => Self::Dropped,
             oneshot::RecvError::Receive(err) => Self::Receive(err),
             oneshot::RecvError::Connect(err) => Self::Connect(err),
             oneshot::RecvError::Listen(err) => Self::Listen(err),
@@ -173,6 +179,17 @@ where
         // for the invalidated value.
         let mut cache_opt = self.cache.write().await;
 
+        // Another reader may have refreshed the cache while we waited.
+        if cache_opt.as_ref().is_some_and(Value::is_valid) {
+            let cache = tokio::sync::RwLockWriteGuard::downgrade(cache_opt);
+            return Ok(tokio::sync::RwLockReadGuard::map(cache, |co| co.as_ref().unwrap()));
+        }
+
+        // We may have acquired the lock before the invalidation task. Release
+        // the old value's dropped_tx now: the owner cannot serve another read
+        // until the pending writer has received all drop confirmations.
+        *cache_opt = None;
+
         // Request and receive current value.
         let (value_tx, value_rx) = oneshot::channel();
         let _ = self.req_tx.send(ReadRequest { value_tx }).await;
@@ -278,7 +295,7 @@ where
     /// This also returns `true` if the owner was dropped or the invalidation
     /// state can no longer be received.
     pub fn is_invalidated(&self) -> bool {
-        self.0.invalid_rx.borrow().map(|v| *v).unwrap_or(true)
+        !self.0.is_valid()
     }
 }
 

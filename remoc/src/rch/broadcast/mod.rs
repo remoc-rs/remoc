@@ -48,6 +48,7 @@
 
 use crate::{RemoteSend, codec};
 
+mod queue;
 mod receiver;
 mod sender;
 

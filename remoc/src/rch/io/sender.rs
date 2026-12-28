@@ -50,6 +50,8 @@ pub struct Sender<Codec = codec::Default> {
     connecting: Option<ReusableBoxFuture<'static, Result<(bin::Sender, usize), io::Error>>>,
     /// Pending send operation, if any.
     sending: Option<ReusableBoxFuture<'static, Result<(bin::Sender, u64), io::Error>>>,
+    /// A failed connect or send consumes the underlying binary sender.
+    failed: Option<ErrorKind>,
 }
 
 impl<Codec> fmt::Debug for Sender<Codec> {
@@ -93,6 +95,7 @@ impl<Codec> Sender<Codec> {
             chunk_size: None,
             connecting: None,
             sending: None,
+            failed: None,
         }
     }
 
@@ -133,17 +136,23 @@ async fn connect_sender(mut bin_sender: bin::Sender) -> Result<(bin::Sender, usi
 impl<Codec> Sender<Codec> {
     /// Polls to complete any pending connect or send operations.
     fn poll_complete(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(kind) = self.failed {
+            return Poll::Ready(Err(kind.into()));
+        }
+
         if let Some(future) = &mut self.connecting {
-            let (bin_sender, chunk_size) = ready!(future.poll(cx))?;
+            let result = ready!(future.poll(cx));
+            self.connecting = None;
+            let (bin_sender, chunk_size) = result.inspect_err(|err| self.failed = Some(err.kind()))?;
             self.chunk_size = Some(chunk_size);
             *self.bin_sender.lock().unwrap() = Some(bin_sender);
-            self.connecting = None;
         }
 
         if let Some(future) = &mut self.sending {
-            let (bin_sender, _bytes_sent) = ready!(future.poll(cx))?;
-            *self.bin_sender.lock().unwrap() = Some(bin_sender);
+            let result = ready!(future.poll(cx));
             self.sending = None;
+            let (bin_sender, _bytes_sent) = result.inspect_err(|err| self.failed = Some(err.kind()))?;
+            *self.bin_sender.lock().unwrap() = Some(bin_sender);
         }
 
         Poll::Ready(Ok(()))
@@ -241,20 +250,22 @@ where
         *this.bin_sender.lock().unwrap() = None;
 
         // Handle size verification and notification based on mode
-        match mem::replace(&mut *this.size_mode.lock().unwrap(), SizeMode::Known(this.bytes_written)) {
-            SizeMode::Known(expected) if this.bytes_written == expected => Poll::Ready(Ok(())),
-            SizeMode::Known(expected) => Poll::Ready(Err(io::Error::new(
+        let mut size_mode = this.size_mode.lock().unwrap();
+        if let SizeMode::Known(expected) = *size_mode
+            && this.bytes_written != expected
+        {
+            return Poll::Ready(Err(io::Error::new(
                 ErrorKind::UnexpectedEof,
                 format!(
                     "not enough data written: expected {} bytes but only {} bytes were written",
                     expected, this.bytes_written
                 ),
-            ))),
-            SizeMode::Unknown(tx) => {
-                let _ = tx.send(this.bytes_written);
-                Poll::Ready(Ok(()))
-            }
+            )));
         }
+        if let SizeMode::Unknown(tx) = mem::replace(&mut *size_mode, SizeMode::Known(this.bytes_written)) {
+            let _ = tx.send(this.bytes_written);
+        }
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -293,6 +304,7 @@ where
             chunk_size: None,
             connecting: None,
             sending: None,
+            failed: None,
         })
     }
 }

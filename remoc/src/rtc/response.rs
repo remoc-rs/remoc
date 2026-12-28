@@ -153,6 +153,7 @@ where
     Codec: codec::Codec,
 {
     if let Err(err) = sending.await {
+        guard.failed();
         return R::from_call_error(match err {
             SendingError::Dropped => super::CallError::NotServed,
             SendingError::Send(err) => mpsc::SendError::<()>::Send(err.kind).into(),

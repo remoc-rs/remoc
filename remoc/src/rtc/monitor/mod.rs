@@ -173,8 +173,8 @@ impl fmt::Debug for CallDecision {
 ///
 /// It is held until the guarded request is processed and then dropped.
 pub trait CallGuard: Send {
-    /// Notifies the request call guard that the called method returned
-    /// an error.
+    /// Notifies the request call guard that sending the request failed or
+    /// the called method returned an error.
     fn failed(&mut self) {}
 
     /// Notifies the request call guard that receiving the response from the

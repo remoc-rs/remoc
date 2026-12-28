@@ -880,13 +880,15 @@ impl TraitMethod {
             let req_value = #req_enum :: #req_case { __rsp: #responder, #entries };
             let req = ::remoc::rtc::Req::#req_type(req_value);
 
-            let guard = match self.monitor.pre_call(&req).await {
+            let mut guard = match self.monitor.pre_call(&req).await {
                 ::remoc::rtc::monitor::CallDecision::Pass => ::std::boxed::Box::new(::remoc::rtc::monitor::PassGuard),
                 ::remoc::rtc::monitor::CallDecision::Guard(guard) => guard,
                 ::remoc::rtc::monitor::CallDecision::Drop => return Err(::remoc::rtc::CallError::Dropped.into()),
             };
 
-            let sending = self.req_tx.send(req).await.map_err(::remoc::rtc::CallError::from)?;
+            let sending = self.req_tx.send(req).await
+                .inspect_err(|_| guard.failed())
+                .map_err(::remoc::rtc::CallError::from)?;
             ::remoc::rtc::receive_response::<#ret_ty, _, _>(sending, response_rx, guard).await
         };
 
@@ -954,7 +956,7 @@ impl TraitMethod {
             let req_value = #req_enum :: #req_case { __rsp: #responder, #entries };
             let req = ::remoc::rtc::Req::#req_type(req_value);
 
-            let guard = match self.monitor.pre_call(&req).await {
+            let mut guard = match self.monitor.pre_call(&req).await {
                 ::remoc::rtc::monitor::CallDecision::Pass => ::std::boxed::Box::new(::remoc::rtc::monitor::PassGuard),
                 ::remoc::rtc::monitor::CallDecision::Guard(guard) => guard,
                 ::remoc::rtc::monitor::CallDecision::Drop => {
@@ -965,7 +967,7 @@ impl TraitMethod {
                 }
             };
 
-            let sending = match self.req_tx.send(req).await {
+            let sending = match self.req_tx.send(req).await.inspect_err(|_| guard.failed()) {
                 ::std::result::Result::Ok(sending) => sending,
                 ::std::result::Result::Err(err) => return ::remoc::rtc::Call::ready(
                     #full_name,
@@ -1064,7 +1066,7 @@ impl TraitMethod {
             };
             let req = ::remoc::rtc::Req::#req_type(req_value);
 
-            let guard = match self.monitor.pre_call(&req).await {
+            let mut guard = match self.monitor.pre_call(&req).await {
                 ::remoc::rtc::monitor::CallDecision::Pass => ::std::boxed::Box::new(::remoc::rtc::monitor::PassGuard),
                 ::remoc::rtc::monitor::CallDecision::Guard(guard) => guard,
                 ::remoc::rtc::monitor::CallDecision::Drop => {
@@ -1074,7 +1076,7 @@ impl TraitMethod {
                 }
             };
 
-            let sending = match self.req_tx.send(req).await {
+            let sending = match self.req_tx.send(req).await.inspect_err(|_| guard.failed()) {
                 ::std::result::Result::Ok(sending) => sending,
                 ::std::result::Result::Err(err) => return ::remoc::rtc::Call::ready(
                     #full_name,

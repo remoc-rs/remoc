@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mutations and hash set replacements, and enforce mirror size limits before applying changes
 - robs: notify list publishers when subscribers finish or disconnect while idle
 - rtc: report `NotServed` for calls queued on a pipeline whose session failed to open
+- rtc: notify client monitors when a request fails to queue or transfer
 
 ## 0.20.11 - 2026-12-22
 ### Added

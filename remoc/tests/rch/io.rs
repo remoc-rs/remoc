@@ -500,6 +500,70 @@ async fn bytes_tracking() {
 // Forwarding
 // ============================================================================
 
+/// Sends a receiver to a remote endpoint after 3 of 8 bytes have been read.
+///
+/// If `received` is true, the receiver is received from a remote endpoint before reading.
+/// `first_write` is the number of bytes written before reading.
+async fn send_receiver_after_read(sized: bool, received: bool, first_write: usize) {
+    println!("sized={sized} received={received} first_write={first_write}");
+
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+    let data = b"abcdefgh";
+    let size = sized.then_some(8);
+
+    let (mut tx, mut rx) = if sized { io::sized(8) } else { io::channel() };
+    if received {
+        a_tx.send(rx).await.unwrap();
+        rx = b_rx.recv().await.unwrap().unwrap();
+    }
+
+    let mut start = [0; 3];
+    let write = async {
+        tx.write_all(&data[..first_write]).await.unwrap();
+        tx.flush().await.unwrap();
+    };
+    let ((), res) = tokio::join!(write, rx.read_exact(&mut start));
+    res.unwrap();
+    assert_eq!(&start, b"abc");
+
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+    assert_eq!(rx.bytes_received(), 3);
+    assert_eq!(rx.size(), size);
+    assert_eq!(rx.remaining(), size.map(|size| size - 3));
+
+    tx.write_all(&data[first_write..]).await.unwrap();
+    tx.shutdown().await.unwrap();
+
+    let mut rest = Vec::new();
+    rx.read_to_end(&mut rest).await.unwrap();
+    assert_eq!(rest, b"defgh");
+    assert_eq!(rx.bytes_received(), 8);
+    assert_eq!(rx.size(), Some(8));
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sized_send_receiver_after_read() {
+    crate::init();
+    for received in [false, true] {
+        for first_write in [3, 5, 8] {
+            send_receiver_after_read(true, received, first_write).await;
+        }
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn unsized_send_receiver_after_read() {
+    crate::init();
+    for received in [false, true] {
+        for first_write in [3, 5, 8] {
+            send_receiver_after_read(false, received, first_write).await;
+        }
+    }
+}
+
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
 #[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
 async fn sized_forward() {

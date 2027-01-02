@@ -1,4 +1,4 @@
-use bytes::Buf;
+use bytes::{Buf, Bytes};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
@@ -25,7 +25,7 @@ pub struct Receiver<Codec = codec::Default> {
     /// Total bytes read so far.
     bytes_read: u64,
     /// Current data buffer being consumed.
-    current_buf: Option<DataBuf>,
+    current_buf: DataBuf,
     /// State of pending async operation.
     state: ReceiverState,
     /// Whether EOF has been reached and verified.
@@ -56,6 +56,10 @@ struct TransportedReceiver<Codec> {
     bin_receiver: bin::Receiver,
     /// Size info for transport.
     size: SizeInfo<Codec>,
+    /// Total bytes read so far.
+    bytes_read: u64,
+    /// Data that has been received but not yet read.
+    unread: Bytes,
 }
 
 crate::versioned::compact::impl_struct! {
@@ -63,6 +67,12 @@ crate::versioned::compact::impl_struct! {
     fields {
         bin_receiver: bin::Receiver => "_0",
         size: SizeInfo<Codec> => "_1",
+        #[serde(default)]
+        #[serde(skip_serializing_if = "crate::codec::skip::if_default_ref")]
+        bytes_read: u64 => "_2",
+        #[serde(default)]
+        #[serde(skip_serializing_if = "crate::codec::skip::if_default_ref")]
+        unread: Bytes => "_3",
     }
     where Codec: codec::Codec
 }
@@ -74,7 +84,7 @@ impl<Codec> Receiver<Codec> {
             bin_receiver: Mutex::new(Some(bin_receiver)),
             size_info: Mutex::new(Some(size_info)),
             bytes_read: 0,
-            current_buf: None,
+            current_buf: DataBuf::default(),
             state: ReceiverState::Idle,
             eof_verified: false,
         }
@@ -132,10 +142,10 @@ where
             let (data, bin_receiver) =
                 ready!(fut.poll(cx)).inspect_err(|err| self.state = ReceiverState::Failed(err.kind()))?;
             // Only keep bin_receiver if we got data; on EOF (None) we won't need it
-            if data.is_some() {
+            if let Some(data) = data {
                 *self.bin_receiver.lock().unwrap() = Some(bin_receiver);
+                self.current_buf = data;
             }
-            self.current_buf = data;
             self.state = ReceiverState::Idle;
         }
 
@@ -225,23 +235,19 @@ where
             }
 
             // Try to consume any buffered data
-            if let Some(ref mut data_buf) = this.current_buf {
-                if data_buf.has_remaining() {
-                    let chunk = data_buf.chunk();
-                    let mut to_copy = chunk.len().min(buf.remaining());
+            if this.current_buf.has_remaining() {
+                let chunk = this.current_buf.chunk();
+                let mut to_copy = chunk.len().min(buf.remaining());
 
-                    // Don't exceed expected size
-                    if let Some(remaining) = remaining_allowed {
-                        to_copy = to_copy.min(remaining as usize);
-                    }
-
-                    buf.put_slice(&chunk[..to_copy]);
-                    data_buf.advance(to_copy);
-                    this.bytes_read += to_copy as u64;
-                    return Poll::Ready(Ok(()));
-                } else {
-                    this.current_buf = None;
+                // Don't exceed expected size
+                if let Some(remaining) = remaining_allowed {
+                    to_copy = to_copy.min(remaining as usize);
                 }
+
+                buf.put_slice(&chunk[..to_copy]);
+                this.current_buf.advance(to_copy);
+                this.bytes_read += to_copy as u64;
+                return Poll::Ready(Ok(()));
             }
 
             // Take bin_receiver to receive more data, or handle EOF if already consumed
@@ -274,7 +280,10 @@ where
             .take()
             .ok_or_else(|| serde::ser::Error::custom("cannot serialize: size info already consumed"))?;
 
-        TransportedReceiver::<Codec> { bin_receiver, size }.serialize(serializer)
+        let unread = Bytes::from(self.current_buf.clone());
+
+        TransportedReceiver::<Codec> { bin_receiver, size, bytes_read: self.bytes_read, unread }
+            .serialize(serializer)
     }
 }
 
@@ -287,6 +296,10 @@ where
         D: serde::Deserializer<'de>,
     {
         let transported: TransportedReceiver<Codec> = TransportedReceiver::deserialize(deserializer)?;
-        Ok(Self::new(transported.bin_receiver, transported.size))
+
+        let mut this = Self::new(transported.bin_receiver, transported.size);
+        this.bytes_read = transported.bytes_read;
+        this.current_buf = transported.unread.into();
+        Ok(this)
     }
 }

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - rch: closing an mpsc `Receiver` notifies the remote sender immediately, even if the
   receive queue is full or the sender is blocked
 - rch: broadcast `Sender::receiver_count` no longer counts receivers that have been dropped
+- rch: broadcast feeders are closed as soon as there are no receivers without needing
+  a value for sending
 
 ## 0.20.11 - 2026-12-22
 ### Added

@@ -338,6 +338,11 @@ async fn sender_closed_remote_receiver() {
     println!("Dropping remote broadcast receiver");
     drop(remote_rx);
     assert_closed(&tx).await;
+
+    // Waiting for closure must not discard the error from the remote receiver.
+    let err = tx.send(2).unwrap_err();
+    println!("Send error: {err}");
+    assert!(err.is_disconnected() && !err.is_closed());
 }
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]

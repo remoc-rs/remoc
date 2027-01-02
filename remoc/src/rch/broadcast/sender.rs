@@ -5,7 +5,7 @@ use std::{
     fmt,
     future::Future,
     mem,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::{Arc, Mutex, Weak},
     task::{Context, Poll, ready},
 };
@@ -276,7 +276,9 @@ where
     /// Creates an mpsc sender that feeds values to this broadcast sender.
     ///
     /// The mpsc sender can be sent over a remote channel.
-    /// All feeders are disconnected once all receivers are disconnected.
+    ///
+    /// The feeder is closed as soon as there are no receivers. Therefore,
+    /// [subscribe](Self::subscribe) at least one receiver before calling this.
     pub fn feeder<const SEND_BUFFER: usize>(&self) -> mpsc::Sender<T, Codec, SEND_BUFFER> {
         let (tx, rx) = mpsc::channel();
         let tx = tx.set_buffer();
@@ -284,9 +286,17 @@ where
         let this = self.clone();
 
         wokio::spawn(async move {
-            while let Ok(Some(value)) = rx.recv().await {
-                if this.send(value).is_err() {
-                    break;
+            let mut closed = pin!(this.closed());
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut closed => break,
+                    res = rx.recv() => {
+                        let Ok(Some(value)) = res else { break };
+                        if this.send(value).is_err() {
+                            break;
+                        }
+                    }
                 }
             }
         });

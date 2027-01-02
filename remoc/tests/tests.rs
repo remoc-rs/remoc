@@ -298,14 +298,15 @@ where
 
 #[cfg(feature = "rch")]
 #[cfg(not(target_family = "wasm"))]
-pub async fn tcp_loop_channel<T>(
-    tcp_port: u16,
-) -> ((base::Sender<T>, base::Receiver<T>), (base::Sender<T>, base::Receiver<T>))
+pub async fn tcp_loop_channel<T>() -> ((base::Sender<T>, base::Receiver<T>), (base::Sender<T>, base::Receiver<T>))
 where
     T: RemoteSend,
 {
+    // Let the OS choose a free port, so that tests cannot conflict.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
     let server = async move {
-        let listener = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 1), tcp_port)).await.unwrap();
         let (socket, _) = listener.accept().await.unwrap();
         let (socket_rx, socket_tx) = socket.into_split();
         let cfg = remoc::Cfg { io_buffer_size: 100_000, ..Default::default() };
@@ -315,7 +316,7 @@ where
     };
 
     let client = async move {
-        let socket = TcpStream::connect((Ipv4Addr::new(127, 0, 0, 1), tcp_port)).await.unwrap();
+        let socket = TcpStream::connect(addr).await.unwrap();
         let (socket_rx, socket_tx) = socket.into_split();
         let cfg = remoc::Cfg { io_buffer_size: 8721, ..Default::default() };
         let (conn, tx, rx) = remoc::Connect::io(cfg, socket_rx, socket_tx).await.unwrap();

@@ -1,17 +1,14 @@
 use futures::stream::StreamExt;
-use std::{net::Ipv4Addr, time::Duration};
+use std::net::{Ipv4Addr, SocketAddr};
 use tokio::{
     io::split,
     net::{TcpListener, TcpStream},
-    time::sleep,
 };
 use tokio_util::codec::{FramedRead, FramedWrite, length_delimited::LengthDelimitedCodec};
 
 use remoc::chmux;
 
-async fn tcp_server() {
-    let listener = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 1), 9876)).await.unwrap();
-
+async fn tcp_server(listener: TcpListener) {
     let (socket, _) = listener.accept().await.unwrap();
     let (socket_rx, socket_tx) = split(socket);
     let framed_tx = FramedWrite::new(socket_tx, LengthDelimitedCodec::new());
@@ -42,8 +39,8 @@ async fn tcp_server() {
     mux_run.await.unwrap();
 }
 
-async fn tcp_client() {
-    let socket = TcpStream::connect((Ipv4Addr::new(127, 0, 0, 1), 9876)).await.unwrap();
+async fn tcp_client(addr: SocketAddr) {
+    let socket = TcpStream::connect(addr).await.unwrap();
 
     let (socket_rx, socket_tx) = split(socket);
     let framed_tx = FramedWrite::new(socket_tx, LengthDelimitedCodec::new());
@@ -83,12 +80,15 @@ async fn tcp_client() {
 async fn tcp_test() {
     crate::init();
 
+    // Let the OS choose a free port, so that tests cannot conflict.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
     println!("Starting server task...");
-    let server_task = wokio::spawn(tcp_server());
-    sleep(Duration::from_millis(100)).await;
+    let server_task = wokio::spawn(tcp_server(listener));
 
     println!("String client thread...");
-    let client_task = wokio::spawn(tcp_client());
+    let client_task = wokio::spawn(tcp_client(addr));
 
     println!("Waiting for server task...");
     server_task.await.unwrap();

@@ -96,7 +96,7 @@ async fn big_msg() {
 #[cfg(not(target_family = "wasm"))]
 async fn tcp_big_msg() {
     crate::init();
-    let ((mut a_tx, mut a_rx), (mut b_tx, mut b_rx)) = crate::tcp_loop_channel::<Vec<u8>>(9877).await;
+    let ((mut a_tx, mut a_rx), (mut b_tx, mut b_rx)) = crate::tcp_loop_channel::<Vec<u8>>().await;
 
     let reply_task = wokio::spawn(async move {
         while let Some(mut msg) = b_rx.recv().await.unwrap() {

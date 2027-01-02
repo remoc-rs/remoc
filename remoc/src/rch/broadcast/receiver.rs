@@ -19,9 +19,10 @@ use crate::{RemoteSend, chmux, codec};
 pub enum RecvError {
     /// There are no more active senders implying no further messages will ever be sent.
     Closed,
-    /// The receiver lagged too far behind.
+    /// The receiver lagged too far behind and values have been lost.
     ///
-    /// Attempting to receive again will return the oldest message still retained by the channel.
+    /// Attempting to receive again will return the next value sent after the receiver
+    /// has caught up. See [lagging](super#lagging) for details.
     Lagged,
     /// Receiving or decoding a value failed; see [`base::RecvError`].
     Receive(base::RecvError),
@@ -122,9 +123,10 @@ pub enum TryRecvError {
     Empty,
     /// There are no more active senders implying no further messages will ever be sent.
     Closed,
-    /// The receiver lagged too far behind.
+    /// The receiver lagged too far behind and values have been lost.
     ///
-    /// Attempting to receive again will return the oldest message still retained by the channel.
+    /// Attempting to receive again will return the next value sent after the receiver
+    /// has caught up. See [lagging](super#lagging) for details.
     Lagged,
     /// Receiving or decoding a value failed; see [`base::RecvError`].
     Receive(base::RecvError),
@@ -238,8 +240,9 @@ impl Error for TryRecvError {}
 /// The receiving half of a broadcast channel.
 ///
 /// Each receiver observes values sent after it subscribed. A slow receiver can
-/// fall behind; in that case [`recv`](Self::recv) returns [`RecvError::Lagged`]
-/// once and later calls resume with retained values.
+/// fall behind and lose values; in that case [`recv`](Self::recv) returns the values
+/// already buffered, then [`RecvError::Lagged`] once and later calls resume with
+/// newer values. See [lagging](super#lagging) for details.
 ///
 /// Receivers may be transferred to remote endpoints and adapted to
 /// [`Stream`](futures::Stream) with [`ReceiverStream`].
@@ -280,9 +283,9 @@ where
     /// Receives the next value for this receiver.
     ///
     /// Returns [`RecvError::Closed`] after all senders have been dropped and all
-    /// retained values have been received. If this receiver lagged behind far
-    /// enough to lose values, the next call returns [`RecvError::Lagged`] and a
-    /// later receive resumes at the oldest value still retained.
+    /// buffered values have been received. If this receiver lagged behind far
+    /// enough to lose values, [`RecvError::Lagged`] is returned after the values
+    /// buffered before the loss, and a later receive resumes with a newer value.
     ///
     /// # Cancel safety
     ///
@@ -300,9 +303,9 @@ where
     /// Attempts to receive the next value without waiting.
     ///
     /// Returns [`TryRecvError::Empty`] if no value is currently available but the
-    /// channel remains open. If lag was detected, this returns
-    /// [`TryRecvError::Lagged`] and the following receive resumes at the oldest
-    /// retained value.
+    /// channel remains open. If values were lost due to lagging, this returns
+    /// [`TryRecvError::Lagged`] after the values buffered before the loss, and a
+    /// later receive resumes with a newer value.
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         match self.rx.try_recv() {
             Ok(BroadcastMsg::Value(value)) => Ok(value),
@@ -347,9 +350,10 @@ where
 /// An error occurred during receiving over a broadcast channel receiver stream.
 #[derive(Clone, Debug)]
 pub enum StreamError {
-    /// The receiver stream lagged too far behind.
+    /// The receiver stream lagged too far behind and values have been lost.
     ///
-    /// The next value will be the oldest message still retained by the channel.
+    /// The next value will be one sent after the receiver has caught up.
+    /// See [lagging](super#lagging) for details.
     Lagged,
     /// Receiving or decoding a value failed; see [`base::RecvError`].
     Receive(base::RecvError),

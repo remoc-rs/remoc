@@ -8,8 +8,18 @@
 //!
 //! Its API follows [tokio::sync::broadcast], with receivers that can also be
 //! transferred over Remoc connections. Unlike the MPSC channel, broadcast does
-//! not apply back pressure: a receiver that cannot keep up reports that it lagged
-//! and resumes with a newer value.
+//! not apply back pressure: a receiver that cannot keep up loses values.
+//!
+//! # Lagging
+//!
+//! Each receiver has its own send buffer. When it is full, newly sent values are
+//! dropped for that receiver until it has caught up. The receiver first obtains the
+//! values that were already buffered, then a lagged error in place of the dropped
+//! values, and finally the values sent after it has caught up.
+//!
+//! This differs from [tokio::sync::broadcast], which drops the oldest values instead.
+//! In particular, the most recently sent value may be among the dropped values.
+//! Use a [watch channel](super::watch) if only the latest value is of interest.
 //!
 //! # Example
 //!
@@ -74,9 +84,10 @@ crate::versioned::compact::impl_enum! {
 
 /// Creates a bounded channel that broadcasts each value to every active receiver.
 ///
-/// `send_buffer` is the per-receiver backlog retained before that receiver starts
-/// lagging and older values are dropped for it. Additional receivers can be
-/// created with [`Sender::subscribe`], each with its own independent backlog.
+/// `send_buffer` is the number of values buffered for a receiver before it starts
+/// [lagging](self#lagging) and newly sent values are dropped for it. Additional
+/// receivers can be created with [`Sender::subscribe`], each with its own
+/// independent buffer.
 pub fn channel<T, Codec, const RECEIVE_BUFFER: usize>(
     send_buffer: usize,
 ) -> (Sender<T, Codec>, Receiver<T, Codec, RECEIVE_BUFFER>)

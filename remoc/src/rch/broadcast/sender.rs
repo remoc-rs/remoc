@@ -182,7 +182,7 @@ where
     /// Attempts to send a value to all active receivers.
     ///
     /// No [back pressure](crate::rch#flow-control-and-back-pressure) is provided;
-    /// a receiver that does not keep up loses values.
+    /// this value is lost for receivers that are currently [lagging](super#lagging).
     ///
     /// `Ok` means that the value was queued for sending; the returned handle
     /// reports whether it was sent.
@@ -241,8 +241,8 @@ where
     /// Creates a new receiver that will receive values sent after this call to subscribe.
     ///
     /// The receiver starts empty; previously broadcast values are not replayed.
-    /// `send_buffer` is that receiver's own retention window before it starts
-    /// reporting lagged messages.
+    /// `send_buffer` is the number of values buffered for that receiver before it
+    /// starts [lagging](super#lagging).
     pub fn subscribe<const RECEIVE_BUFFER: usize>(
         &self, send_buffer: usize,
     ) -> Receiver<T, Codec, RECEIVE_BUFFER> {

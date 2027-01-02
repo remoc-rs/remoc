@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - chmux: `Receiver::set_global_credits_allowed(false)` on a pre-connected port could be lost when
   its message overtook the request that opens the port
+- rch: closing an mpsc `Receiver` notifies the remote sender immediately, even if the
+  receive queue is full or the sender is blocked
 
 ## 0.20.11 - 2026-12-22
 ### Added

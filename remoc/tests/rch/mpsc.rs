@@ -1,7 +1,10 @@
 use futures::{SinkExt, StreamExt, future};
 use rand::RngExt;
 use std::time::Duration;
-use wokio::{self, time::sleep};
+use wokio::{
+    self,
+    time::{sleep, timeout},
+};
 
 #[cfg(all(target_family = "wasm", feature = "js"))]
 use wasm_bindgen_test::wasm_bindgen_test;
@@ -54,6 +57,95 @@ async fn simple() {
             if err.is_closed() && err.is_disconnected() && err.closed_reason() == Some(ClosedReason::Closed) => {}
         Err(_) => panic!("wrong error after close"),
     }
+}
+
+/// Closes a remote receiver while its queue is full and checks that the sender
+/// is notified before any queued value is received.
+async fn close_while_queue_full(parallel: usize) {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<mpsc::Receiver<u32, codec::Default, 1>>().await;
+
+    let (tx, rx) = mpsc::channel().with_buffer::<1>().with_parallel(parallel);
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+
+    // The first value fills the queue and the second one waits for a free slot.
+    for value in 1..=2 {
+        tx.send(value).await.unwrap().await.unwrap();
+    }
+    while rx.is_empty() {
+        sleep(Duration::from_millis(1)).await;
+    }
+    // Make sure that the second value has arrived and is blocked.
+    sleep(Duration::from_millis(100)).await;
+
+    rx.close();
+    timeout(Duration::from_secs(5), tx.closed()).await.expect("sender not notified while queue is full");
+    assert_eq!(tx.closed_reason(), Some(ClosedReason::Closed));
+    assert!(tx.send(3).await.unwrap_err().is_closed());
+
+    // Values already in flight can still be received.
+    assert_eq!(rx.recv().await.unwrap(), Some(1));
+    assert_eq!(rx.recv().await.unwrap(), Some(2));
+    assert_eq!(rx.recv().await.unwrap(), None);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn close_while_queue_full_single() {
+    close_while_queue_full(0).await;
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn close_while_queue_full_parallel() {
+    close_while_queue_full(4).await;
+}
+
+/// Closes a remote receiver while the sender is blocked because nothing is being
+/// received and checks that the sender is notified before any value is received.
+async fn close_while_sender_blocked(parallel: usize) {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) =
+        loop_channel::<mpsc::Receiver<(u32, Vec<u8>), codec::Default, 1>>().await;
+
+    let (tx, rx) = mpsc::channel().with_buffer::<1>().with_parallel(parallel);
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+
+    // Send until all buffers are full.
+    let mut accepted = 0;
+    while let Ok(res) = timeout(Duration::from_millis(500), tx.send((accepted, vec![1; 20_000]))).await {
+        res.unwrap();
+        accepted += 1;
+    }
+    println!("Sender blocked after {accepted} values");
+
+    rx.close();
+    timeout(Duration::from_secs(5), tx.closed()).await.expect("sender not notified while it is blocked");
+    assert_eq!(tx.closed_reason(), Some(ClosedReason::Closed));
+
+    // Values already transferred can still be received without gaps.
+    let mut received = 0;
+    while let Some((n, data)) = rx.recv().await.unwrap() {
+        assert_eq!(n, received);
+        assert_eq!(data.len(), 20_000);
+        received += 1;
+    }
+    println!("Received {received} values after close");
+    assert!(received > 0);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn close_while_sender_blocked_single() {
+    close_while_sender_blocked(0).await;
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn close_while_sender_blocked_parallel() {
+    close_while_sender_blocked(4).await;
 }
 
 #[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]

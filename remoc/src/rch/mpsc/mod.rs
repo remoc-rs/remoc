@@ -56,7 +56,7 @@ use std::{
     fmt,
     future::Future,
     mem,
-    pin::Pin,
+    pin::{Pin, pin},
     task::{Context, Poll, ready},
 };
 
@@ -409,6 +409,25 @@ async fn send_impl(
         ),
     };
 
+    // Obtain and send data to remote endpoint.
+    let mut send_task = pin!(async {
+        loop {
+            // Obtain local data to send.
+            let Some(send_req) = rx.recv_erased().await else { break };
+
+            // Send to remote endpoint.
+            match &mut base_txs {
+                BaseTxs::Single(remote_tx) => handle_send_req(remote_tx, send_req).await,
+                BaseTxs::Multi(txs) => {
+                    if txs.front().unwrap().send(send_req).await.is_err() {
+                        break;
+                    }
+                    txs.rotate_left(1);
+                }
+            }
+        }
+    });
+
     // Process events.
     loop {
         tokio::select! {
@@ -450,19 +469,8 @@ async fn send_impl(
                 }
             }
 
-            // Data to send to remote endpoint.
-            send_req_opt = rx.recv_erased() => {
-                let Some(send_req) = send_req_opt else { break };
-                match &mut base_txs {
-                    BaseTxs::Single(remote_tx) => handle_send_req(remote_tx, send_req).await,
-                    BaseTxs::Multi (txs) => {
-                        if txs.front().unwrap().send(send_req).await.is_err() {
-                            break
-                        }
-                        txs.rotate_left(1);
-                    }
-                }
-            }
+            // Send task finished.
+            () = &mut send_task => break,
         }
     }
 }
@@ -529,10 +537,11 @@ async fn recv_impl(
         ),
     };
 
-    // Process events.
-    loop {
-        let recv_task = async {
-            match &mut base_rxs {
+    // Receive and deliver data from remote endpoint.
+    let mut recv_task = pin!(async {
+        loop {
+            // Receive data from remote endpoint.
+            let res = match &mut base_rxs {
                 BaseRxs::Single(remote_rx) => remote_rx.recv_erased().await,
                 BaseRxs::Multi(rxs) => {
                     let res = rxs
@@ -544,9 +553,28 @@ async fn recv_impl(
                     rxs.rotate_left(1);
                     res
                 }
-            }
-        };
+            };
 
+            // Deliver it locally.
+            match res {
+                Ok(Some(value)) => {
+                    if tx.send(value).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    let is_disconnected_err = err.is_disconnected();
+                    if tx.send_err(RecvError::Receive(err)).await.is_err() || is_disconnected_err {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Process events.
+    loop {
         tokio::select! {
             biased;
 
@@ -577,23 +605,8 @@ async fn recv_impl(
                 }
             }
 
-            // Data received from remote endpoint.
-            res = recv_task => {
-                match res {
-                    Ok(Some(value)) => {
-                        if tx.send(value).await.is_err() {
-                            break
-                        }
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        let is_disconnected_err = err.is_disconnected();
-                        if tx.send_err(RecvError::Receive(err)).await.is_err() || is_disconnected_err {
-                            break
-                        }
-                    }
-                }
-            }
+            // Receive task ended.
+            () = &mut recv_task => break,
         }
     }
 }

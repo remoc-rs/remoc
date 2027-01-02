@@ -50,6 +50,8 @@ pub struct Sender<Codec = codec::Default> {
     connecting: Option<ReusableBoxFuture<'static, Result<(bin::Sender, usize), io::Error>>>,
     /// Pending send operation, if any.
     sending: Option<ReusableBoxFuture<'static, Result<(bin::Sender, u64), io::Error>>>,
+    /// Failure that occured, if any.
+    failed: Option<ErrorKind>,
 }
 
 impl<Codec> fmt::Debug for Sender<Codec> {
@@ -93,6 +95,7 @@ impl<Codec> Sender<Codec> {
             chunk_size: None,
             connecting: None,
             sending: None,
+            failed: None,
         }
     }
 
@@ -133,15 +136,21 @@ async fn connect_sender(mut bin_sender: bin::Sender) -> Result<(bin::Sender, usi
 impl<Codec> Sender<Codec> {
     /// Polls to complete any pending connect or send operations.
     fn poll_complete(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(kind) = self.failed {
+            return Poll::Ready(Err(kind.into()));
+        }
+
         if let Some(future) = &mut self.connecting {
-            let (bin_sender, chunk_size) = ready!(future.poll(cx))?;
+            let (bin_sender, chunk_size) =
+                ready!(future.poll(cx)).inspect_err(|err| self.failed = Some(err.kind()))?;
             self.chunk_size = Some(chunk_size);
             *self.bin_sender.lock().unwrap() = Some(bin_sender);
             self.connecting = None;
         }
 
         if let Some(future) = &mut self.sending {
-            let (bin_sender, _bytes_sent) = ready!(future.poll(cx))?;
+            let (bin_sender, _bytes_sent) =
+                ready!(future.poll(cx)).inspect_err(|err| self.failed = Some(err.kind()))?;
             *self.bin_sender.lock().unwrap() = Some(bin_sender);
             self.sending = None;
         }
@@ -293,6 +302,7 @@ where
             chunk_size: None,
             connecting: None,
             sending: None,
+            failed: None,
         })
     }
 }

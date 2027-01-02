@@ -281,6 +281,52 @@ async fn unsized_no_shutdown() {
     assert!(result.is_err(), "receiver should fail without proper shutdown");
     let err = result.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+
+    // The error must be returned again when retrying.
+    let err = rx.read(&mut [0]).await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn retry_after_failed_connect() {
+    crate::init();
+
+    println!("Reading after sender has been dropped");
+    let (tx, mut rx): (io::Sender, io::Receiver) = io::channel();
+    drop(tx);
+    let kind = rx.read(&mut [0]).await.unwrap_err().kind();
+    assert_eq!(rx.read(&mut [0]).await.unwrap_err().kind(), kind);
+
+    println!("Writing after receiver has been dropped");
+    let (mut tx, rx): (io::Sender, io::Receiver) = io::channel();
+    drop(rx);
+    let kind = tx.write_all(b"a").await.unwrap_err().kind();
+    assert_eq!(tx.write_all(b"b").await.unwrap_err().kind(), kind);
+    assert_eq!(tx.shutdown().await.unwrap_err().kind(), kind);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn retry_after_failed_write() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+
+    let (mut tx, rx) = io::channel();
+    a_tx.send(rx).await.unwrap();
+    drop(b_rx.recv().await.unwrap().unwrap());
+
+    // The sender may accept some data before it notices that the receiver is gone.
+    let kind = loop {
+        if let Err(err) = tx.write_all(&[0; 1024]).await {
+            println!("Write failed: {err}");
+            break err.kind();
+        }
+    };
+
+    assert_eq!(tx.write_all(b"a").await.unwrap_err().kind(), kind);
+    assert_eq!(tx.flush().await.unwrap_err().kind(), kind);
+    assert_eq!(tx.shutdown().await.unwrap_err().kind(), kind);
 }
 
 // ============================================================================

@@ -36,6 +36,7 @@ enum ReceiverState {
     Idle,
     Receiving(ReusableBoxFuture<'static, Result<(Option<DataBuf>, bin::Receiver), io::Error>>),
     VerifyingSize(ReusableBoxFuture<'static, Result<u64, io::Error>>),
+    Failed(ErrorKind),
 }
 
 impl<Codec> fmt::Debug for Receiver<Codec> {
@@ -123,8 +124,13 @@ where
 {
     /// Polls to complete any pending receive or verify operation.
     fn poll_complete(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let ReceiverState::Failed(kind) = self.state {
+            return Poll::Ready(Err(kind.into()));
+        }
+
         if let ReceiverState::Receiving(ref mut fut) = self.state {
-            let (data, bin_receiver) = ready!(fut.poll(cx))?;
+            let (data, bin_receiver) =
+                ready!(fut.poll(cx)).inspect_err(|err| self.state = ReceiverState::Failed(err.kind()))?;
             // Only keep bin_receiver if we got data; on EOF (None) we won't need it
             if data.is_some() {
                 *self.bin_receiver.lock().unwrap() = Some(bin_receiver);
@@ -134,7 +140,8 @@ where
         }
 
         if let ReceiverState::VerifyingSize(ref mut fut) = self.state {
-            let expected_size = ready!(fut.poll(cx))?;
+            let expected_size =
+                ready!(fut.poll(cx)).inspect_err(|err| self.state = ReceiverState::Failed(err.kind()))?;
             self.state = ReceiverState::Idle;
 
             // Store the received size

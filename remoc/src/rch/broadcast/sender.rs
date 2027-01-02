@@ -319,13 +319,14 @@ where
                 // so that a subscriber becoming ready afterwards is not missed.
                 let ready = inner.ready_notify.clone().notified_owned();
                 inner.fetch_ready();
-                inner.subs.retain(|sub| !sub.is_closed());
 
-                if inner.subs.is_empty() && inner.not_ready == 0 {
+                let subs: Vec<_> = inner.subs.iter().filter(|sub| !sub.is_closed()).cloned().collect();
+
+                if subs.is_empty() && inner.not_ready == 0 {
                     return;
                 }
 
-                (inner.subs.clone(), ready)
+                (subs, ready)
             };
 
             // Wait until a subscriber closes or a lagging subscriber becomes ready,

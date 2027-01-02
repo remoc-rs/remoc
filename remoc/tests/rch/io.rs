@@ -228,6 +228,11 @@ async fn sized_send_less_than_announced_sender_shutdown() {
     let err = result.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
 
+    // The announced size must be kept, so that shutdown fails again.
+    assert_eq!(tx.expected_size(), Some(100));
+    let err = tx.shutdown().await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+
     read_task.await.unwrap();
 }
 

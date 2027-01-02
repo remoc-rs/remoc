@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - rch: broadcast feeders are closed as soon as there are no receivers without needing
   a value for sending
 - rch: using an I/O channel sender or receiver after it has returned an error no longer panics
+- rch: ensure a failed I/O channel shutdown does not succeed if repeated
 
 ## 0.20.11 - 2026-12-22
 ### Added

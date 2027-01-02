@@ -250,8 +250,9 @@ where
         *this.bin_sender.lock().unwrap() = None;
 
         // Handle size verification and notification based on mode
-        match mem::replace(&mut *this.size_mode.lock().unwrap(), SizeMode::Known(this.bytes_written)) {
-            SizeMode::Known(expected) if this.bytes_written == expected => Poll::Ready(Ok(())),
+        let size_mode = this.size_mode.get_mut().unwrap();
+        match size_mode {
+            SizeMode::Known(expected) if this.bytes_written == *expected => Poll::Ready(Ok(())),
             SizeMode::Known(expected) => Poll::Ready(Err(io::Error::new(
                 ErrorKind::UnexpectedEof,
                 format!(
@@ -259,8 +260,10 @@ where
                     expected, this.bytes_written
                 ),
             ))),
-            SizeMode::Unknown(tx) => {
-                let _ = tx.send(this.bytes_written);
+            SizeMode::Unknown(_) => {
+                if let SizeMode::Unknown(tx) = mem::replace(size_mode, SizeMode::Known(this.bytes_written)) {
+                    let _ = tx.send(this.bytes_written);
+                }
                 Poll::Ready(Ok(()))
             }
         }

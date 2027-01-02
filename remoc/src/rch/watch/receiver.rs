@@ -278,9 +278,15 @@ impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE> {
 
     /// Returns whether this receiver has an unseen value.
     ///
-    /// This does not mark the current value as seen. If the sender has been
-    /// dropped, the method can still return `Ok(true)` while an unseen final value
-    /// remains.
+    /// This does not mark the current value as seen.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChangedError::Closed`] if the sender has been dropped, even if the
+    /// final value has not been seen yet. That value is still available from
+    /// [`borrow`](Self::borrow).
+    ///
+    /// Returns [`ChangedError::Recv`] if the connection to the sender failed.
     pub fn has_changed(&self) -> Result<bool, ChangedError> {
         if let Err(err) = &*self.rx.borrow()
             && err.is_disconnected()
@@ -294,6 +300,13 @@ impl<T, Codec, const MAX_ITEM_SIZE: usize> Receiver<T, Codec, MAX_ITEM_SIZE> {
     ///
     /// Several updates may be coalesced into one notification. After this method
     /// returns, use [`borrow`](Self::borrow) to access the newest value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ChangedError::Closed`] if the sender has been dropped __and__ the
+    /// current value has been seen.
+    ///
+    /// Returns [`ChangedError::Recv`] if the connection to the sender failed.
     ///
     /// # Cancel safety
     ///

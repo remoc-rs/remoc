@@ -296,9 +296,10 @@ where
 
     /// Returns the number of active receivers.
     pub fn receiver_count(&self) -> usize {
-        let inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap();
 
-        inner.subs.len() + inner.not_ready
+        inner.fetch_ready();
+        inner.subs.iter().filter(|sub| !sub.is_closed()).count() + inner.not_ready
     }
 
     /// Completes when all receivers have been dropped or closed.

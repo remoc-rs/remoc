@@ -357,6 +357,52 @@ async fn sender_closed_lagging_receiver() {
     assert_closed(&tx).await;
 }
 
+/// Waits until the broadcast sender has the specified number of receivers.
+async fn wait_receiver_count(tx: &broadcast::Sender<i32>, count: usize) {
+    wokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while tx.receiver_count() != count {
+            wokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("broadcast sender did not reach expected receiver count");
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn receiver_count() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) =
+        loop_channel_with_cfg::<broadcast::Receiver<i32>>(Default::default()).await;
+
+    let (tx, rx) = broadcast::channel::<i32, codec::Default, 1>(16);
+    let lagging_rx = tx.subscribe::<1>(1);
+    a_tx.send(tx.subscribe(16)).await.unwrap();
+    let remote_rx = b_rx.recv().await.unwrap().unwrap();
+    assert_eq!(tx.receiver_count(), 3);
+
+    println!("Dropping local receiver");
+    drop(rx);
+    assert_eq!(tx.receiver_count(), 2);
+
+    println!("Dropping lagging receiver");
+    for i in 0..4 {
+        tx.send(i).unwrap();
+    }
+    assert_eq!(tx.receiver_count(), 2);
+    drop(lagging_rx);
+    wait_receiver_count(&tx, 1).await;
+
+    println!("Dropping remote receiver");
+    drop(remote_rx);
+    wait_receiver_count(&tx, 0).await;
+
+    // The error from the remote receiver must still be reported.
+    let err = tx.send(4).unwrap_err();
+    println!("Send error: {err}");
+    assert!(err.is_disconnected() && !err.is_closed());
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[tokio::test]
 async fn blocking_recv() {

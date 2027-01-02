@@ -37,6 +37,9 @@ crate::versioned::compact::impl_enum! {
 ///
 /// Writes binary data to the underlying channel.
 /// Tracks bytes written and enforces size limits if specified.
+///
+/// After writing, [`flush`](tokio::io::AsyncWriteExt::flush) must be called before
+/// the sender can be sent to a remote endpoint.
 pub struct Sender<Codec = codec::Default> {
     /// The underlying binary channel sender. Uses Mutex for serialization with &self.
     bin_sender: Mutex<Option<bin::Sender>>,
@@ -221,13 +224,13 @@ where
                     )));
                 }
                 let remaining = *expected - this.bytes_written;
-                buf.len().min(remaining as usize)
+                buf.len().min(usize::try_from(remaining).unwrap_or(usize::MAX))
             }
             SizeMode::Unknown(_) => buf.len(),
         };
 
         let write_len = max_write.min(chunk_size);
-        this.bytes_written += write_len as u64;
+        this.bytes_written = this.bytes_written.saturating_add(write_len as u64);
 
         this.sending =
             Some(ReusableBoxFuture::new(send_data(bin_sender, Bytes::copy_from_slice(&buf[..write_len]))));
@@ -278,13 +281,23 @@ where
     where
         S: serde::Serializer,
     {
-        let bin_sender = self.bin_sender.lock().unwrap().take();
-        let size_mode = mem::replace(
-            &mut *self.size_mode.lock().unwrap(),
-            SizeMode::Known(0), // Placeholder, sender is consumed anyway
-        );
+        // Forbid serialization when there is unflushed data.
+        if self.connecting.is_some() || self.sending.is_some() {
+            return Err(serde::ser::Error::custom("remoc::rch::io::Sender must be flushed before serializing"));
+        }
 
-        TransportedSender { bin_sender, size_mode, bytes_written: self.bytes_written }.serialize(serializer)
+        let bin_sender = self.bin_sender.lock().unwrap().take();
+        let size_mode = mem::replace(&mut *self.size_mode.lock().unwrap(), SizeMode::Known(0));
+
+        let transported = TransportedSender { bin_sender, size_mode, bytes_written: self.bytes_written };
+        let res = transported.serialize(serializer);
+
+        // Put the inner senders back. They are handed over to their successors when they are
+        // dropped and remain usable if sending fails.
+        *self.bin_sender.lock().unwrap() = transported.bin_sender;
+        *self.size_mode.lock().unwrap() = transported.size_mode;
+
+        res
     }
 }
 
@@ -297,6 +310,12 @@ where
         D: serde::Deserializer<'de>,
     {
         let transported: TransportedSender<Codec> = TransportedSender::deserialize(deserializer)?;
+
+        if let SizeMode::Known(size) = &transported.size_mode
+            && transported.bytes_written > *size
+        {
+            return Err(serde::de::Error::custom("bytes written exceed size"));
+        }
 
         Ok(Self {
             bin_sender: Mutex::new(transported.bin_sender),

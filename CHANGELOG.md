@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - rch: ensure a failed I/O channel shutdown does not succeed if repeated
 - rch: sending a binary channel after it has been connected locally no longer loses messages
 - rch: an I/O channel receiver can be sent to a remote endpoint after data has been read from it
+- rch: an I/O channel receiver can be sent at any time
 
 ## 0.20.11 - 2026-12-22
 ### Added

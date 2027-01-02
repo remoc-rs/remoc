@@ -2,15 +2,16 @@ use bytes::{Buf, Bytes};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
+    future::Future,
     io::{self, ErrorKind},
     pin::Pin,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     task::{Context, Poll, ready},
 };
 use tokio::io::AsyncRead;
 use tokio_util::sync::ReusableBoxFuture;
 
-use super::{SizeInfo, bin, oneshot};
+use super::{SizeInfo, bin};
 use crate::{chmux::DataBuf, codec};
 
 /// An I/O channel receiver that implements [`AsyncRead`].
@@ -18,34 +19,27 @@ use crate::{chmux::DataBuf, codec};
 /// Reads binary data from the underlying channel.
 /// Tracks bytes read and verifies size on completion.
 pub struct Receiver<Codec = codec::Default> {
-    /// The underlying binary channel receiver. Uses Mutex for serialization with &self.
-    bin_receiver: Mutex<Option<bin::Receiver>>,
-    /// Size information (known or to be received). Uses Option to allow taking during EOF handling.
+    /// The underlying binary channel receiver.
+    bin_receiver: Arc<tokio::sync::Mutex<Option<bin::Receiver>>>,
+    /// Size information (known or to be received).
     size_info: Mutex<Option<SizeInfo<Codec>>>,
     /// Total bytes read so far.
     bytes_read: u64,
     /// Current data buffer being consumed.
     current_buf: DataBuf,
     /// State of pending async operation.
-    state: ReceiverState,
-    /// Whether EOF has been reached and verified.
-    eof_verified: bool,
+    state: Mutex<ReceiverState>,
 }
 
 enum ReceiverState {
     Idle,
-    Receiving(ReusableBoxFuture<'static, Result<(Option<DataBuf>, bin::Receiver), io::Error>>),
-    VerifyingSize(ReusableBoxFuture<'static, Result<u64, io::Error>>),
+    Receiving(ReusableBoxFuture<'static, Result<Option<DataBuf>, io::Error>>),
     Failed(ErrorKind),
 }
 
 impl<Codec> fmt::Debug for Receiver<Codec> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.debug_struct("Receiver")
-            .field("size", &self.size())
-            .field("bytes_read", &self.bytes_read)
-            .field("eof_verified", &self.eof_verified)
-            .finish()
+        f.debug_struct("Receiver").field("size", &self.size()).field("bytes_read", &self.bytes_read).finish()
     }
 }
 
@@ -81,12 +75,11 @@ impl<Codec> Receiver<Codec> {
     /// Creates a new receiver.
     pub(super) fn new(bin_receiver: bin::Receiver, size_info: SizeInfo<Codec>) -> Self {
         Self {
-            bin_receiver: Mutex::new(Some(bin_receiver)),
+            bin_receiver: Arc::new(tokio::sync::Mutex::new(Some(bin_receiver))),
             size_info: Mutex::new(Some(size_info)),
             bytes_read: 0,
             current_buf: DataBuf::default(),
-            state: ReceiverState::Idle,
-            eof_verified: false,
+            state: Mutex::new(ReceiverState::Idle),
         }
     }
 
@@ -117,90 +110,61 @@ impl<Codec> Receiver<Codec> {
     }
 }
 
-async fn receive_data(mut bin_receiver: bin::Receiver) -> Result<(Option<DataBuf>, bin::Receiver), io::Error> {
-    let chmux_receiver =
-        bin_receiver.get().await.map_err(|e| io::Error::new(ErrorKind::ConnectionRefused, e.to_string()))?;
-    let data = chmux_receiver.recv().await.map_err(io::Error::from)?;
-    Ok((data, bin_receiver))
-}
+/// Receives the next data buffer, returning [`None`] on EOF.
+///
+/// This is cancel safe.
+async fn receive_data(
+    bin_receiver: Arc<tokio::sync::Mutex<Option<bin::Receiver>>>,
+) -> Result<Option<DataBuf>, io::Error> {
+    let mut bin_receiver = bin_receiver.lock().await;
+    let rx = bin_receiver.as_mut().unwrap();
 
-async fn receive_size<Codec: codec::Codec>(size_rx: oneshot::Receiver<u64, Codec>) -> Result<u64, io::Error> {
-    size_rx.await.map_err(|e| io::Error::new(ErrorKind::UnexpectedEof, e.to_string()))
+    let chmux_receiver =
+        rx.get().await.map_err(|err| io::Error::new(ErrorKind::ConnectionRefused, err.to_string()))?;
+    Ok(chmux_receiver.recv().await?)
 }
 
 impl<Codec> Receiver<Codec>
 where
     Codec: codec::Codec,
 {
-    /// Polls to complete any pending receive or verify operation.
+    /// Polls to complete any pending receive operation and verifies the size on EOF.
     fn poll_complete(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let ReceiverState::Failed(kind) = self.state {
+        let state = self.state.get_mut().unwrap();
+        if let ReceiverState::Failed(kind) = *state {
             return Poll::Ready(Err(kind.into()));
         }
 
-        if let ReceiverState::Receiving(ref mut fut) = self.state {
-            let (data, bin_receiver) =
-                ready!(fut.poll(cx)).inspect_err(|err| self.state = ReceiverState::Failed(err.kind()))?;
-            // Only keep bin_receiver if we got data; on EOF (None) we won't need it
-            if let Some(data) = data {
-                *self.bin_receiver.lock().unwrap() = Some(bin_receiver);
-                self.current_buf = data;
+        if let ReceiverState::Receiving(fut) = state {
+            let data = ready!(fut.poll(cx)).inspect_err(|err| *state = ReceiverState::Failed(err.kind()))?;
+            *state = ReceiverState::Idle;
+
+            match data {
+                Some(data) => self.current_buf = data,
+                None => {
+                    // EOF: obtain the size, if not yet known, and verify it.
+                    // While waiting for the size, EOF is received again on each poll.
+                    let size_info = self.size_info.get_mut().unwrap().as_mut().unwrap();
+                    let size = match size_info {
+                        SizeInfo::Determined(size) => *size,
+                        SizeInfo::Undetermined(size_rx) => ready!(Pin::new(size_rx).poll(cx))
+                            .map_err(|err| io::Error::new(ErrorKind::UnexpectedEof, err.to_string()))
+                            .inspect_err(|err| *state = ReceiverState::Failed(err.kind()))?,
+                    };
+                    *size_info = SizeInfo::Determined(size);
+
+                    if self.bytes_read != size {
+                        *state = ReceiverState::Failed(ErrorKind::UnexpectedEof);
+                        return Poll::Ready(Err(io::Error::new(
+                            ErrorKind::UnexpectedEof,
+                            format!("size mismatch: expected {size} bytes, received {} bytes", self.bytes_read),
+                        )));
+                    }
+                }
             }
-            self.state = ReceiverState::Idle;
-        }
-
-        if let ReceiverState::VerifyingSize(ref mut fut) = self.state {
-            let expected_size =
-                ready!(fut.poll(cx)).inspect_err(|err| self.state = ReceiverState::Failed(err.kind()))?;
-            self.state = ReceiverState::Idle;
-
-            // Store the received size
-            *self.size_info.lock().unwrap() = Some(SizeInfo::Determined(expected_size));
-
-            if self.bytes_read != expected_size {
-                return Poll::Ready(Err(io::Error::new(
-                    ErrorKind::UnexpectedEof,
-                    format!(
-                        "size mismatch: expected {} bytes, received {} bytes",
-                        expected_size, self.bytes_read
-                    ),
-                )));
-            }
-
-            self.eof_verified = true;
         }
 
         Poll::Ready(Ok(()))
-    }
-
-    /// Handles EOF: verifies size matches expected or starts async verification.
-    fn start_eof_verification(&mut self) -> io::Result<()> {
-        let size_info = self.size_info.lock().unwrap().take();
-        match size_info {
-            Some(SizeInfo::Determined(expected_size)) => {
-                // Put it back for size() to work
-                *self.size_info.lock().unwrap() = Some(SizeInfo::Determined(expected_size));
-
-                if self.bytes_read != expected_size {
-                    return Err(io::Error::new(
-                        ErrorKind::UnexpectedEof,
-                        format!(
-                            "size mismatch: expected {} bytes, received {} bytes",
-                            expected_size, self.bytes_read
-                        ),
-                    ));
-                }
-                self.eof_verified = true;
-            }
-            Some(SizeInfo::Undetermined(size_rx)) => {
-                self.state = ReceiverState::VerifyingSize(ReusableBoxFuture::new(receive_size(size_rx)));
-            }
-            None => {
-                // Already verified
-                self.eof_verified = true;
-            }
-        }
-        Ok(())
     }
 }
 
@@ -217,11 +181,6 @@ where
             // Complete any pending operations
             ready!(this.poll_complete(cx))?;
 
-            // If EOF has been verified, we're done
-            if this.eof_verified {
-                return Poll::Ready(Ok(()));
-            }
-
             // Check if we've already reached the expected size
             let remaining_allowed = match &*this.size_info.lock().unwrap() {
                 Some(SizeInfo::Determined(expected)) => Some(expected.saturating_sub(this.bytes_read)),
@@ -230,7 +189,6 @@ where
 
             if remaining_allowed == Some(0) {
                 // We've read exactly the expected amount - signal EOF
-                this.eof_verified = true;
                 return Poll::Ready(Ok(()));
             }
 
@@ -241,21 +199,18 @@ where
 
                 // Don't exceed expected size
                 if let Some(remaining) = remaining_allowed {
-                    to_copy = to_copy.min(remaining as usize);
+                    to_copy = to_copy.min(usize::try_from(remaining).unwrap_or(usize::MAX));
                 }
 
                 buf.put_slice(&chunk[..to_copy]);
                 this.current_buf.advance(to_copy);
-                this.bytes_read += to_copy as u64;
+                this.bytes_read = this.bytes_read.saturating_add(to_copy as u64);
                 return Poll::Ready(Ok(()));
             }
 
-            // Take bin_receiver to receive more data, or handle EOF if already consumed
-            let bin_receiver = this.bin_receiver.lock().unwrap().take();
-            match bin_receiver {
-                Some(rx) => this.state = ReceiverState::Receiving(ReusableBoxFuture::new(receive_data(rx))),
-                None => this.start_eof_verification()?,
-            }
+            // Receive more data or obtain EOF
+            *this.state.get_mut().unwrap() =
+                ReceiverState::Receiving(ReusableBoxFuture::new(receive_data(this.bin_receiver.clone())));
         }
     }
 }
@@ -268,22 +223,30 @@ where
     where
         S: serde::Serializer,
     {
-        let bin_receiver =
-            self.bin_receiver.lock().unwrap().take().ok_or_else(|| {
-                serde::ser::Error::custom("cannot serialize: channel already connected or closed")
-            })?;
+        // Abort a pending receive operation, so that it releases the receiver.
+        // No data is lost, because receiving is cancel safe.
+        {
+            let mut state = self.state.lock().unwrap();
+            if let ReceiverState::Receiving(_) = &*state {
+                *state = ReceiverState::Idle;
+            }
+        }
 
-        let size = self
-            .size_info
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or_else(|| serde::ser::Error::custom("cannot serialize: size info already consumed"))?;
+        let size = self.size_info.lock().unwrap().take().unwrap();
+        let bin_receiver = self.bin_receiver.try_lock().unwrap().take().unwrap();
 
         let unread = Bytes::from(self.current_buf.clone());
 
-        TransportedReceiver::<Codec> { bin_receiver, size, bytes_read: self.bytes_read, unread }
-            .serialize(serializer)
+        let transported =
+            TransportedReceiver::<Codec> { bin_receiver, size, bytes_read: self.bytes_read, unread };
+        let res = transported.serialize(serializer);
+
+        // Put the inner receivers back. They are handed over to their successors when they are
+        // dropped and remain usable if sending fails.
+        *self.bin_receiver.try_lock().unwrap() = Some(transported.bin_receiver);
+        *self.size_info.lock().unwrap() = Some(transported.size);
+
+        res
     }
 }
 
@@ -296,6 +259,12 @@ where
         D: serde::Deserializer<'de>,
     {
         let transported: TransportedReceiver<Codec> = TransportedReceiver::deserialize(deserializer)?;
+
+        if let SizeInfo::Determined(size) = &transported.size
+            && transported.bytes_read > *size
+        {
+            return Err(serde::de::Error::custom("bytes read exceed size"));
+        }
 
         let mut this = Self::new(transported.bin_receiver, transported.size);
         this.bytes_read = transported.bytes_read;

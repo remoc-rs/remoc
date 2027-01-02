@@ -3,14 +3,20 @@
 //! Like the bin channel, at least one end of the io channel must be remote.
 //! These tests send the receiver to remote and keep the sender local.
 
+use bytes::Bytes;
 use rand::{Rng, RngExt};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use wokio::time::{sleep, timeout};
 
 #[cfg(all(target_family = "wasm", feature = "js"))]
 use wasm_bindgen_test::wasm_bindgen_test;
 
 use crate::loop_channel;
-use remoc::rch::io;
+use remoc::{
+    RemoteSend,
+    rch::{base, bin, io, oneshot},
+};
 
 // ============================================================================
 // Basic functionality tests
@@ -496,9 +502,281 @@ async fn bytes_tracking() {
     write_task.await.unwrap();
 }
 
+/// The remaining size may exceed `usize` on 32-bit targets.
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn sized_exceeding_32_bit() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+
+    let (mut tx, rx) = io::sized(1 << 32);
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+
+    tx.write_all(b"abc").await.unwrap();
+    tx.flush().await.unwrap();
+
+    let mut data = [0; 3];
+    rx.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data, b"abc");
+    assert_eq!(rx.remaining(), Some((1 << 32) - 3));
+}
+
 // ============================================================================
 // Forwarding
 // ============================================================================
+
+/// Sends a receiver to a remote endpoint after a read has been aborted.
+///
+/// If `received` is true, the receiver is received from a remote endpoint before reading.
+/// If `connected` is true, a byte is transferred before the read that is aborted.
+/// If `arrived` is true, data arrives between aborting the read and sending the receiver.
+async fn send_receiver_after_aborted_read(sized: bool, received: bool, connected: bool, arrived: bool) {
+    println!("sized={sized} received={received} connected={connected} arrived={arrived}");
+
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+    let mut data = &b"abcdefgh"[..];
+    let mut read = Vec::new();
+
+    let (mut tx, mut rx) = if sized { io::sized(8) } else { io::channel() };
+    if received {
+        a_tx.send(rx).await.unwrap();
+        rx = b_rx.recv().await.unwrap().unwrap();
+    }
+
+    if connected {
+        let write = async {
+            tx.write_all(&data[..1]).await.unwrap();
+            tx.flush().await.unwrap();
+        };
+        let ((), byte) = tokio::join!(write, rx.read_u8());
+        read.push(byte.unwrap());
+        data = &data[1..];
+    }
+
+    timeout(Duration::from_millis(20), rx.read(&mut [0; 3])).await.unwrap_err();
+
+    if arrived {
+        tx.write_all(&data[..4]).await.unwrap();
+        tx.flush().await.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        data = &data[4..];
+    }
+
+    a_tx.send(rx).await.unwrap();
+    let mut rx = b_rx.recv().await.unwrap().unwrap();
+
+    tx.write_all(data).await.unwrap();
+    tx.shutdown().await.unwrap();
+
+    rx.read_to_end(&mut read).await.unwrap();
+    assert_eq!(read, b"abcdefgh");
+    assert_eq!(rx.bytes_received(), 8);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_local_receiver_after_aborted_read() {
+    crate::init();
+    for sized in [false, true] {
+        // Data can only arrive at a local receiver once it is connected.
+        for (connected, arrived) in [(false, false), (true, false), (true, true)] {
+            send_receiver_after_aborted_read(sized, false, connected, arrived).await;
+        }
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_received_receiver_after_aborted_read() {
+    crate::init();
+    for sized in [false, true] {
+        for (connected, arrived) in [(false, false), (false, true), (true, false), (true, true)] {
+            send_receiver_after_aborted_read(sized, true, connected, arrived).await;
+        }
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_sender_requires_flush() {
+    crate::init();
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Sender>().await;
+
+    let (tx, mut rx) = io::channel();
+    a_tx.send(tx).await.unwrap();
+    let mut tx = b_rx.recv().await.unwrap().unwrap();
+
+    println!("Sending sender with unfinished write");
+    tx.write_all(b"abc").await.unwrap();
+    let err = a_tx.send(tx).await.unwrap_err();
+    println!("Send error: {err}");
+    assert!(err.is_item_specific());
+
+    println!("Sending sender after flush");
+    let mut tx = err.item;
+    tx.flush().await.unwrap();
+    a_tx.send(tx).await.unwrap();
+    let mut tx = b_rx.recv().await.unwrap().unwrap();
+    assert_eq!(tx.bytes_written(), 3);
+
+    tx.write_all(b"defgh").await.unwrap();
+    tx.shutdown().await.unwrap();
+
+    let mut data = Vec::new();
+    rx.read_to_end(&mut data).await.unwrap();
+    assert_eq!(data, b"abcdefgh");
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_finished() {
+    crate::init();
+
+    for (sized, received) in [(false, false), (false, true), (true, false), (true, true)] {
+        println!("sized={sized} received={received}");
+
+        let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<(io::Sender, io::Receiver)>().await;
+        let (mut tx, mut rx) = if sized { io::sized(3) } else { io::channel() };
+        if received {
+            a_tx.send((tx, rx)).await.unwrap();
+            (tx, rx) = b_rx.recv().await.unwrap().unwrap();
+        }
+
+        let write = async {
+            tx.write_all(b"abc").await.unwrap();
+            tx.shutdown().await.unwrap();
+        };
+        let mut data = Vec::new();
+        let ((), res) = tokio::join!(write, rx.read_to_end(&mut data));
+        res.unwrap();
+        assert_eq!(data, b"abc");
+
+        a_tx.send((tx, rx)).await.unwrap();
+        let (mut tx, mut rx) = b_rx.recv().await.unwrap().unwrap();
+
+        assert_eq!(tx.bytes_written(), 3);
+        assert_eq!(tx.expected_size(), Some(3));
+        tx.shutdown().await.unwrap();
+        tx.write_all(b"d").await.unwrap_err();
+
+        assert_eq!(rx.bytes_received(), 3);
+        assert_eq!(rx.size(), Some(3));
+        assert_eq!(rx.read(&mut [0]).await.unwrap(), 0);
+    }
+}
+
+/// Checks that a sender or receiver remains usable after sending it to a remote endpoint has failed.
+///
+/// If `send_tx` is true the sender is sent, otherwise the receiver.
+/// If `received` is true, it is received from a remote endpoint before using it.
+/// If `used` is true, data is transferred before sending it.
+/// If `resend` is true, it is sent again after the failure.
+async fn use_after_failed_send(send_tx: bool, sized: bool, received: bool, used: bool, resend: bool) {
+    println!("send_tx={send_tx} sized={sized} received={received} used={used} resend={resend}");
+
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<(Option<io::Sender>, Option<io::Receiver>)>().await;
+    let max_item_size = a_tx.max_item_size();
+
+    // Sends the selected half over the remote channel, returning it on failure.
+    let mut transfer = async |tx: io::Sender, rx: io::Receiver, fail: bool| {
+        let (item, keep) =
+            if send_tx { ((Some(tx), None), (None, Some(rx))) } else { ((None, Some(rx)), (Some(tx), None)) };
+        a_tx.set_max_item_size(if fail { 0 } else { max_item_size });
+        let (tx, rx) = match a_tx.send(item).await {
+            Ok(()) => {
+                assert!(!fail, "sending succeeded");
+                b_rx.recv().await.unwrap().unwrap()
+            }
+            Err(err) => {
+                assert!(fail, "sending failed: {err}");
+                err.item
+            }
+        };
+        (tx.or(keep.0).unwrap(), rx.or(keep.1).unwrap())
+    };
+
+    let (mut tx, mut rx) = if sized { io::sized(8) } else { io::channel() };
+    if received {
+        (tx, rx) = transfer(tx, rx, false).await;
+    }
+
+    let mut data = &b"abcdefgh"[..];
+    let mut read = Vec::new();
+    if used {
+        read.resize(3, 0);
+        let write = async {
+            tx.write_all(&data[..5]).await.unwrap();
+            tx.flush().await.unwrap();
+        };
+        let ((), res) = tokio::join!(write, rx.read_exact(&mut read));
+        res.unwrap();
+        data = &data[5..];
+    }
+
+    (tx, rx) = transfer(tx, rx, true).await;
+    if resend {
+        (tx, rx) = transfer(tx, rx, false).await;
+    }
+
+    let write = async {
+        tx.write_all(data).await.unwrap();
+        tx.shutdown().await.unwrap();
+    };
+    let ((), res) = tokio::join!(write, rx.read_to_end(&mut read));
+    res.unwrap();
+    assert_eq!(read, b"abcdefgh");
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn use_sender_after_failed_send() {
+    crate::init();
+    for i in 0..16 {
+        use_after_failed_send(true, i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0).await;
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn use_receiver_after_failed_send() {
+    crate::init();
+    for i in 0..16 {
+        use_after_failed_send(false, i & 1 != 0, i & 2 != 0, i & 4 != 0, i & 8 != 0).await;
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_receiver_after_sender_dropped() {
+    crate::init();
+
+    for (sized, received) in [(false, false), (false, true), (true, false), (true, true)] {
+        println!("sized={sized} received={received}");
+
+        let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<io::Receiver>().await;
+        let (mut tx, mut rx) = if sized { io::sized(8) } else { io::channel() };
+        if received {
+            a_tx.send(rx).await.unwrap();
+            rx = b_rx.recv().await.unwrap().unwrap();
+        }
+
+        let write = async move {
+            tx.write_all(b"abc").await.unwrap();
+            tx.flush().await.unwrap();
+        };
+        let mut data = Vec::new();
+        let ((), res) = tokio::join!(write, rx.read_to_end(&mut data));
+        assert_eq!(res.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        assert_eq!(data, b"abc");
+
+        // The incomplete stream must also be reported to the new owner.
+        a_tx.send(rx).await.unwrap();
+        let mut rx = b_rx.recv().await.unwrap().unwrap();
+        assert_eq!(rx.bytes_received(), 3);
+        assert_eq!(rx.read(&mut [0]).await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+}
 
 /// Sends a receiver to a remote endpoint after 3 of 8 bytes have been read.
 ///
@@ -1015,4 +1293,140 @@ async fn tokio_copy_read_error_no_shutdown() {
     assert!(result.is_err());
 
     write_task.await.unwrap();
+}
+
+// ============================================================================
+// Invalid data from remote endpoint
+// ============================================================================
+
+/// Forged transported representations of the channel halves.
+mod forged {
+    use bytes::Bytes;
+    use remoc::rch::{bin, oneshot};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize)]
+    pub enum ReceiverSize {
+        #[serde(rename = "_0")]
+        Determined(u64),
+        #[serde(rename = "_1")]
+        Undetermined(oneshot::Receiver<u64>),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Receiver {
+        #[serde(rename = "_0")]
+        pub bin_receiver: bin::Receiver,
+        #[serde(rename = "_1")]
+        pub size: ReceiverSize,
+        #[serde(rename = "_2")]
+        pub bytes_read: u64,
+        #[serde(rename = "_3")]
+        pub unread: Bytes,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub enum SenderSize {
+        #[serde(rename = "_0")]
+        Known(u64),
+        #[serde(rename = "_1")]
+        Unknown(oneshot::Sender<u64>),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    pub struct Sender {
+        #[serde(rename = "_0")]
+        pub bin_sender: Option<bin::Sender>,
+        #[serde(rename = "_1")]
+        pub size_mode: SenderSize,
+        #[serde(rename = "_2")]
+        pub bytes_written: u64,
+    }
+}
+
+/// Sends a forged value to a remote endpoint that receives it as type `T`.
+async fn send_forged<F, T>(forged: F) -> Result<T, base::RecvError>
+where
+    F: RemoteSend,
+    T: RemoteSend,
+{
+    let (a, b) = tokio::io::duplex(4096);
+    let (a_rx, a_tx) = tokio::io::split(a);
+    let (b_rx, b_tx) = tokio::io::split(b);
+
+    let a = async {
+        let (conn, tx, rx): (_, base::Sender<F>, base::Receiver<()>) =
+            remoc::Connect::io(Default::default(), a_rx, a_tx).await.unwrap();
+        wokio::spawn(conn);
+        (tx, rx)
+    };
+    let b = async {
+        let (conn, tx, rx): (_, base::Sender<()>, base::Receiver<T>) =
+            remoc::Connect::io(Default::default(), b_rx, b_tx).await.unwrap();
+        wokio::spawn(conn);
+        (tx, rx)
+    };
+    let ((mut a_tx, _a_rx), (_b_tx, mut b_rx)) = tokio::join!(a, b);
+
+    a_tx.send(forged).await.unwrap();
+    b_rx.recv().await.map(|value| value.unwrap())
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn forged_receiver_position() {
+    crate::init();
+
+    let forge = |size, bytes_read| {
+        let (_, bin_receiver) = bin::channel();
+        forged::Receiver { bin_receiver, size, bytes_read, unread: Bytes::from_static(b"abc") }
+    };
+
+    println!("Valid position");
+    let mut rx: io::Receiver = send_forged(forge(forged::ReceiverSize::Determined(8), 5)).await.unwrap();
+    let mut data = Vec::new();
+    rx.read_to_end(&mut data).await.unwrap();
+    assert_eq!(data, b"abc");
+
+    println!("Position beyond size");
+    let res = send_forged::<_, io::Receiver>(forge(forged::ReceiverSize::Determined(8), 9)).await;
+    assert!(matches!(res, Err(base::RecvError::Deserialize(_))));
+
+    println!("Overflowing position");
+    let (_size_tx, size_rx) = oneshot::channel();
+    let forged = forge(forged::ReceiverSize::Undetermined(size_rx), u64::MAX - 1);
+    let mut rx: io::Receiver = send_forged(forged).await.unwrap();
+    let mut data = [0; 3];
+    rx.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data, b"abc");
+    assert_eq!(rx.bytes_received(), u64::MAX);
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn forged_sender_position() {
+    crate::init();
+
+    println!("Position beyond size");
+    let (bin_sender, _bin_receiver) = bin::channel();
+    let res = send_forged::<_, io::Sender>(forged::Sender {
+        bin_sender: Some(bin_sender),
+        size_mode: forged::SenderSize::Known(8),
+        bytes_written: 9,
+    })
+    .await;
+    assert!(matches!(res, Err(base::RecvError::Deserialize(_))));
+
+    println!("Overflowing position");
+    let (bin_sender, _bin_receiver) = bin::channel();
+    let (size_tx, _size_rx) = oneshot::channel();
+    let mut tx: io::Sender = send_forged(forged::Sender {
+        bin_sender: Some(bin_sender),
+        size_mode: forged::SenderSize::Unknown(size_tx),
+        bytes_written: u64::MAX - 1,
+    })
+    .await
+    .unwrap();
+    tx.write_all(b"abc").await.unwrap();
+    assert_eq!(tx.bytes_written(), u64::MAX);
 }

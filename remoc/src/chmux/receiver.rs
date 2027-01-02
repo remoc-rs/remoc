@@ -511,6 +511,11 @@ impl Receiver {
     /// The size of the received data is limited by [max_data_size](Self::max_data_size).
     /// Data exceeding that limit is discarded, i.e. after the returned
     /// [`RecvError::ExceedsMaxDataSize`] the next message is received.
+    ///
+    /// # Cancel safety
+    ///
+    /// This method is cancel safe. If it is cancelled, no data is lost and receiving
+    /// continues with the next call.
     pub async fn recv(&mut self) -> Result<Option<DataBuf>, RecvError> {
         self.wait_pre_connect_done().await?;
 
@@ -665,6 +670,11 @@ impl Receiver {
     /// While a chunked reception is in progress, i.e. it has neither been finished
     /// nor discarded using [discard_chunks](Self::discard_chunks), [`Received::Chunks`]
     /// is returned again.
+    ///
+    /// # Cancel safety
+    ///
+    /// This method is cancel safe. If it is cancelled, no data is lost and receiving
+    /// continues with the next call.
     pub async fn recv_any(&mut self) -> Result<Option<Received>, RecvError> {
         self.wait_pre_connect_done().await?;
 

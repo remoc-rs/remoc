@@ -303,3 +303,76 @@ async fn double_forward() {
 
     reply_task.await.unwrap();
 }
+
+/// Sends channel halves to a remote endpoint after they have been connected and checks
+/// that no messages are lost.
+///
+/// If `received` is true, the halves are received from a remote endpoint before connecting them.
+/// If `used` is true, messages are exchanged before sending the halves.
+async fn send_connected(send_tx: bool, send_rx: bool, received: bool, used: bool) {
+    println!("send_tx={send_tx} send_rx={send_rx} received={received} used={used}");
+
+    let ((mut a_tx, _), (_, mut b_rx)) = loop_channel::<(Option<bin::Sender>, Option<bin::Receiver>)>().await;
+    let (mut tx, mut rx) = bin::channel();
+
+    // Sends the selected halves over the remote channel.
+    let mut transfer = async |tx: bin::Sender, rx: bin::Receiver| {
+        let (send_tx, keep_tx) = if send_tx { (Some(tx), None) } else { (None, Some(tx)) };
+        let (send_rx, keep_rx) = if send_rx { (Some(rx), None) } else { (None, Some(rx)) };
+        a_tx.send((send_tx, send_rx)).await.unwrap();
+        let (recv_tx, recv_rx) = b_rx.recv().await.unwrap().unwrap();
+        (recv_tx.or(keep_tx).unwrap(), recv_rx.or(keep_rx).unwrap())
+    };
+
+    if received {
+        (tx, rx) = transfer(tx, rx).await;
+    }
+
+    let (chmux_tx, chmux_rx) = tokio::join!(tx.get(), rx.get());
+    let (chmux_tx, chmux_rx) = (chmux_tx.unwrap(), chmux_rx.unwrap());
+    if used {
+        chmux_tx.send(Bytes::from_static(b"read")).await.unwrap();
+        chmux_tx.send(Bytes::from_static(b"unread")).await.unwrap();
+        assert_eq!(Bytes::from(chmux_rx.recv().await.unwrap().unwrap()), "read");
+    }
+
+    let (tx, rx) = transfer(tx, rx).await;
+    let (tx, rx) = tokio::join!(tx.into_inner(), rx.into_inner());
+    let (mut tx, mut rx) = (tx.unwrap(), rx.unwrap());
+
+    tx.send(Bytes::from_static(b"after")).await.unwrap();
+    drop(tx);
+
+    if used {
+        assert_eq!(Bytes::from(rx.recv().await.unwrap().unwrap()), "unread");
+    }
+    assert_eq!(Bytes::from(rx.recv().await.unwrap().unwrap()), "after");
+    assert!(rx.recv().await.unwrap().is_none());
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_connected_sender() {
+    crate::init();
+    for (received, used) in [(false, false), (false, true), (true, false), (true, true)] {
+        send_connected(true, false, received, used).await;
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_connected_receiver() {
+    crate::init();
+    for (received, used) in [(false, false), (false, true), (true, false), (true, true)] {
+        send_connected(false, true, received, used).await;
+    }
+}
+
+#[cfg_attr(not(all(target_family = "wasm", feature = "js")), tokio::test)]
+#[cfg_attr(all(target_family = "wasm", feature = "js"), wasm_bindgen_test)]
+async fn send_connected_both() {
+    crate::init();
+    for (received, used) in [(false, false), (false, true), (true, false), (true, true)] {
+        send_connected(true, true, received, used).await;
+    }
+}
